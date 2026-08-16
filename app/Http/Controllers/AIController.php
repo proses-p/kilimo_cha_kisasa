@@ -25,7 +25,7 @@ class AIController extends Controller
 
     }
 
-    public function ask(Request $request)
+    /*public function ask(Request $request)
     {
         $request->validate([
             'message' => 'required|string'
@@ -33,7 +33,16 @@ class AIController extends Controller
 
         $user = auth()->user();
 
-        $context = $this->context->build($user);
+        // Allow unauthenticated users to use the public AI endpoint by
+        // falling back to an empty context when no user is present.
+        if ($user) {
+            $context = $this->context->build($user);
+        } else {
+            $context = [
+                'name' => 'Mteja',
+                'farms' => [],
+            ];
+        }
 
         $prompt = $this->prompt->build(
             $context,
@@ -47,6 +56,40 @@ class AIController extends Controller
             'success' => true,
             'reply' => $response
         ]);
+    }*/
+
+
+    public function ask(Request $request)
+{
+    try {
+
+        $request->validate([
+            'message' => 'required|string'
+        ]);
+
+        $response = $this->gemini->generate(
+            $request->message
+        );
+
+        return response()->json([
+            'success' => true,
+            'reply' => $response
+        ]);
+
+    } catch (\Throwable $e) {
+
+        \Log::error('AI ERROR', [
+            'message' => $e->getMessage(),
+            'file' => $e->getFile(),
+            'line' => $e->getLine(),
+            'trace' => $e->getTraceAsString(),
+        ]);
+
+        return response()->json([
+            'success' => false,
+            'message' => $e->getMessage(),
+        ], 500);
     }
+}
 
 }
