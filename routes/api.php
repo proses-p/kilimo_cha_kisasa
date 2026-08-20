@@ -13,7 +13,7 @@ use App\Http\Controllers\Api\CropController;
 use App\Http\Controllers\Api\FarmController;
 use App\Http\Controllers\Api\WeatherController;
 use App\Services\GeminiService;
-use Illuminate\Support\Facades\Request;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
 
@@ -63,10 +63,10 @@ Route::middleware('auth:sanctum')->group(function() {
         Route::apiResource('users', AdminUserController::class)->only(['index','store','show','update','destroy']);
 
         // farmers / farms management
-        Route::apiResource('farms', AdminFarmController::class);
+        Route::apiResource('farms', FarmController::class);
 
         // crops
-        Route::apiResource('crops', AdminCropController::class);
+        Route::apiResource('crops', CropController::class);
 
         // farming tips
         Route::apiResource('tips', AdminFarmingTipController::class);
@@ -85,13 +85,13 @@ Route::middleware('auth:sanctum')->get('/notifications', function (Request $requ
 Route::post('/ask-ai', [AIController::class, 'ask']);
 
 // test AI
-Route::get('/test-ai', function (GeminiService $gemini) {
-    $reply = $gemini->generate(
-        "Jibu kwa sentensi moja tu. Tanzania ina mikoa mingapi?"
-    );
+// Route::get('/test-ai', function (GeminiService $gemini) {
+//     $reply = $gemini->generate(
+//         "Jibu kwa sentensi moja tu. Raisi wa sasa wa nchi ya Tanzania anaitwa nani?"
+//     );
 
-    return response()->json([
-        'reply' => $reply
-    ]);
-});
+//     return response()->json([
+//         'reply' => $reply
+//     ]);
+// });
 

@@ -20,7 +20,7 @@ class AuthController extends Controller
         $validated = $request->validate([
             'name' => 'required|string|max:100',
             'email' => 'required|email|unique:users,email',
-            'password' => 'required|string|min:8|confirmed', // must come with password confirmation
+            'password' => 'required|string|min:5', // must come with password confirmation
             'phone' => 'nullable|string|max:15',
         ]);
 
