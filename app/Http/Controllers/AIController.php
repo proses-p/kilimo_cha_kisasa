@@ -60,7 +60,7 @@ class AIController extends Controller
 
 
     public function ask(Request $request)
-{
+    {
     try {
 
         $request->validate([

@@ -1,12 +1,12 @@
 <?php
 
 use App\Http\Controllers\AIController;
-use App\Http\Controllers\Api\Admin\AnnouncementController as AdminAnnouncementController;
-use App\Http\Controllers\Api\Admin\CropController as AdminCropController;
+use App\Http\Controllers\Api\Admin\AnnouncementController;
+//use App\Http\Controllers\Api\Admin\CropController; as AdminCropController;
 use App\Http\Controllers\Api\Admin\DashboardController;
-use App\Http\Controllers\Api\Admin\FarmController as AdminFarmController;
-use App\Http\Controllers\Api\Admin\FarmingTipController as AdminFarmingTipController;
-use App\Http\Controllers\Api\Admin\UserController as AdminUserController;
+//use App\Http\Controllers\Api\Admin\FarmController; // as AdminFarmController;
+use App\Http\Controllers\Api\Admin\FarmingTipController;
+use App\Http\Controllers\Api\Admin\UserController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\CropActivityController;
 use App\Http\Controllers\Api\CropController;
@@ -34,8 +34,6 @@ use Illuminate\Support\Facades\Route;
 Route::post('/register', [AuthController::class, 'register']);
 Route::post('/login', [AuthController::class, 'login']);
 
-
-
 // protected routes with tokens
 Route::middleware('auth:sanctum')->group(function() {
     Route::post('/logout', [AuthController::class, 'logout']);
@@ -60,7 +58,7 @@ Route::middleware('auth:sanctum')->group(function() {
         Route::get('/dashboard/stats', [DashboardController::class, 'stats']);
 
         // users management
-        Route::apiResource('users', AdminUserController::class)->only(['index','store','show','update','destroy']);
+        Route::apiResource('users', UserController::class)->only(['index','store','show','update','destroy']);
 
         // farmers / farms management
         Route::apiResource('farms', FarmController::class);
@@ -69,16 +67,23 @@ Route::middleware('auth:sanctum')->group(function() {
         Route::apiResource('crops', CropController::class);
 
         // farming tips
-        Route::apiResource('tips', AdminFarmingTipController::class);
+        Route::apiResource('tips', FarmingTipController::class);
 
         // announcements
-        Route::apiResource('announcements', AdminAnnouncementController::class);
+        Route::apiResource('announcements', AnnouncementController::class);
     });
 });
 
 // routes protected with token to read notifications
 Route::middleware('auth:sanctum')->get('/notifications', function (Request $request) {
-    return response()->json($request->user()->notifications);
+    return response()->json($request->user()->unreadNotifications()->latest()->get());
+});
+
+Route::middleware('auth:sanctum')->patch('/notifications/{notification}/read', function (Request $request, string $notification) {
+    $userNotification = $request->user()->unreadNotifications()->where('id', $notification)->firstOrFail();
+    $userNotification->markAsRead();
+
+    return response()->json(['success' => true]);
 });
 
 // routes for gemini api ask function

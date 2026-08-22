@@ -7,6 +7,8 @@ use App\Models\Announcement;
 use Illuminate\Http\Request;
 use App\Http\Requests\StoreAnnouncementRequest;
 use App\Http\Requests\UpdateAnnouncementRequest;
+use App\Models\User;
+use App\Notifications\AnnouncementNotification;
 
 class AnnouncementController extends Controller
 {
@@ -19,6 +21,13 @@ class AnnouncementController extends Controller
     public function store(StoreAnnouncementRequest $request)
     {
         $announcement = Announcement::create($request->validated());
+
+        if (($announcement->status ?? 'published') === 'published') {
+            User::where('role', '!=', 'admin')->get()->each(
+                fn (User $user) => $user->notify(new AnnouncementNotification($announcement))
+            );
+        }
+
         return response()->json(['success' => true, 'message' => 'Announcement created','data' => $announcement], 201);
     }
 
