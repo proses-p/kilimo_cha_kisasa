@@ -21,6 +21,17 @@ Laravel is a web application framework with expressive, elegant syntax. We belie
 
 Laravel is accessible, powerful, and provides tools required for large, robust applications.
 
+## Market price feed
+
+Market prices are read publicly from `GET /api/market-prices` and stored in the
+`market_prices` table. To enable automated WFP price imports, set
+`WFP_MARKET_PRICES_API_KEY` (and optionally `WFP_MARKET_PRICES_URL`) in the
+backend environment, then run `php artisan migrate` and
+`php artisan market-prices:sync`. Laravel's scheduler runs the sync every six
+hours; configure the host cron to run `php artisan schedule:run` every minute.
+The sync accepts WFP records with Tanzania market/region, a supported grain,
+TZS price, unit, and observation date. Records are normalized to TZS/kg.
+
 ## Learning Laravel
 
 Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.

@@ -11,6 +11,7 @@ use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\CropActivityController;
 use App\Http\Controllers\Api\CropController;
 use App\Http\Controllers\Api\FarmController;
+use App\Http\Controllers\Api\MarketPriceController;
 use App\Http\Controllers\Api\WeatherController;
 use App\Services\GeminiService;
 use Illuminate\Http\Request;
@@ -33,6 +34,7 @@ use Illuminate\Support\Facades\Route;
 // public routes which no need for a token
 Route::post('/register', [AuthController::class, 'register']);
 Route::post('/login', [AuthController::class, 'login']);
+Route::get('/market-prices', [MarketPriceController::class, 'index']);
 
 // protected routes with tokens
 Route::middleware('auth:sanctum')->group(function() {

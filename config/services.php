@@ -40,4 +40,9 @@ return [
         'api_key' => env('GEMINI_API_KEY'),
     ],
 
+    'market_prices' => [
+        'feed_url' => env('WFP_MARKET_PRICES_URL', 'https://api.wfp.org/v1/prices'),
+        'api_key' => env('WFP_MARKET_PRICES_API_KEY'),
+    ],
+
 ];
