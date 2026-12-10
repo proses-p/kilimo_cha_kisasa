@@ -35,6 +35,7 @@ use Illuminate\Support\Facades\Route;
 Route::post('/register', [AuthController::class, 'register']);
 Route::post('/login', [AuthController::class, 'login']);
 Route::get('/market-prices', [MarketPriceController::class, 'index']);
+Route::post('/market-prices/sync', [MarketPriceController::class, 'sync'])->middleware('throttle:2,1');
 
 // protected routes with tokens
 Route::middleware('auth:sanctum')->group(function() {

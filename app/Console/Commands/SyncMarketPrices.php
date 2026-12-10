@@ -2,10 +2,8 @@
 
 namespace App\Console\Commands;
 
-use App\Models\MarketPrice;
 use Carbon\Carbon;
 use Illuminate\Console\Command;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -20,8 +18,10 @@ class SyncMarketPrices extends Command
     {
         $config = config('services.market_prices');
         $apiKey = $config['api_key'];
-        if (!$apiKey) {
-            $this->error('Set WFP_MARKET_PRICES_API_KEY before running the market-price sync.');
+        $supabaseUrl = rtrim((string) config('services.supabase.url'), '/');
+        $supabaseKey = config('services.supabase.service_role_key');
+        if (!$apiKey || !$supabaseUrl || !$supabaseKey) {
+            $this->error('Set WFP_MARKET_PRICES_API_KEY, SUPABASE_URL, and SUPABASE_SERVICE_ROLE_KEY before syncing.');
             return self::FAILURE;
         }
 
@@ -49,20 +49,19 @@ class SyncMarketPrices extends Command
                 throw new RuntimeException('The configured feed returned no supported Tanzanian crop prices in TZS/kg.');
             }
 
-            DB::transaction(function () use ($prices) {
-                foreach ($prices as $price) {
-                    MarketPrice::updateOrCreate(
-                        [
-                            'market_key' => $price['market_key'],
-                            'crop' => $price['crop'],
-                            'price_date' => $price['price_date'],
-                        ],
-                        $price
-                    );
-                }
-            });
+            foreach ($prices->chunk(500) as $batch) {
+                Http::acceptJson()
+                    ->withHeaders([
+                        'apikey' => $supabaseKey,
+                        'Authorization' => 'Bearer '.$supabaseKey,
+                        'Prefer' => 'resolution=merge-duplicates,return=minimal',
+                    ])
+                    ->timeout(30)
+                    ->post($supabaseUrl.'/rest/v1/market_prices?on_conflict=market_key,crop,price_date', $batch->all())
+                    ->throw();
+            }
 
-            $this->info("Synchronized {$prices->count()} market prices from WFP.");
+            $this->info("Synchronized {$prices->count()} market prices to Supabase.");
             return self::SUCCESS;
         } catch (\Throwable $exception) {
             report($exception);
@@ -124,6 +123,7 @@ class SyncMarketPrices extends Command
             'supply_status' => 'Wastani',
             'price_date' => $priceDate,
             'source' => 'wfp',
+            'updated_at' => now()->toIso8601String(),
         ];
     }
 

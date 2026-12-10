@@ -45,4 +45,9 @@ return [
         'api_key' => env('WFP_MARKET_PRICES_API_KEY'),
     ],
 
+    'supabase' => [
+        'url' => env('SUPABASE_URL'),
+        'service_role_key' => env('SUPABASE_SERVICE_ROLE_KEY'),
+    ],
+
 ];

@@ -23,14 +23,22 @@ Laravel is accessible, powerful, and provides tools required for large, robust a
 
 ## Market price feed
 
-Market prices are read publicly from `GET /api/market-prices` and stored in the
-`market_prices` table. To enable automated WFP price imports, set
-`WFP_MARKET_PRICES_API_KEY` (and optionally `WFP_MARKET_PRICES_URL`) in the
-backend environment, then run `php artisan migrate` and
-`php artisan market-prices:sync`. Laravel's scheduler runs the sync every six
-hours; configure the host cron to run `php artisan schedule:run` every minute.
-The sync accepts WFP records with Tanzania market/region, a supported grain,
-TZS price, unit, and observation date. Records are normalized to TZS/kg.
+The market-intelligence frontend reads the public `market_prices` table
+directly through Supabase. It invokes `POST /api/market-prices/sync` when the
+table is empty or its newest update is older than 24 hours. Configure
+`WFP_MARKET_PRICES_API_KEY`, optionally `WFP_MARKET_PRICES_URL`, `SUPABASE_URL`,
+and the server-only `SUPABASE_SERVICE_ROLE_KEY` in the backend environment.
+Run `php artisan market-prices:sync` to import immediately. The scheduler runs
+the import every six hours; configure the host cron to run
+`php artisan schedule:run` every minute. The sync accepts WFP records with a
+Tanzanian market/region, supported grain, TZS price, unit, and observation date;
+prices are normalized to TZS/kg and upserted into Supabase.
+
+Configure the frontend with `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`.
+Only the anon/public key belongs in frontend configuration. Enable a read-only
+SELECT policy for the `anon` role on `market_prices`; the backend service-role
+key must never be exposed to the browser. The Supabase table also needs a
+unique constraint on `(market_key, crop, price_date)` for sync upserts.
 
 ## Learning Laravel
 

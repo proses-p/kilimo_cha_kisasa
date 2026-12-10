@@ -5,10 +5,29 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\MarketPrice;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 
 class MarketPriceController extends Controller
 {
+    public function sync()
+    {
+        $exitCode = Artisan::call('market-prices:sync');
+        $output = trim(Artisan::output());
+
+        if ($exitCode !== 0) {
+            return response()->json([
+                'success' => false,
+                'message' => $output ?: 'External market-price sync failed.',
+            ], 503);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => $output ?: 'Market prices synchronized.',
+        ]);
+    }
+
     public function index()
     {
         $latestDates = DB::table('market_prices')
