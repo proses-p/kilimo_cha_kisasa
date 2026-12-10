@@ -12,6 +12,7 @@ use App\Http\Controllers\Api\CropActivityController;
 use App\Http\Controllers\Api\CropController;
 use App\Http\Controllers\Api\FarmController;
 use App\Http\Controllers\Api\MarketPriceController;
+use App\Http\Controllers\Api\MarketPriceSyncController;
 use App\Http\Controllers\Api\WeatherController;
 use App\Services\GeminiService;
 use Illuminate\Http\Request;
@@ -35,7 +36,8 @@ use Illuminate\Support\Facades\Route;
 Route::post('/register', [AuthController::class, 'register']);
 Route::post('/login', [AuthController::class, 'login']);
 Route::get('/market-prices', [MarketPriceController::class, 'index']);
-Route::post('/market-prices/sync', [MarketPriceController::class, 'sync'])->middleware('throttle:2,1');
+Route::post('/market-prices/sync', [MarketPriceSyncController::class, 'sync'])
+    ->withoutMiddleware(\Illuminate\Routing\Middleware\ThrottleRequests::class);
 
 // protected routes with tokens
 Route::middleware('auth:sanctum')->group(function() {

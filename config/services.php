@@ -43,11 +43,11 @@ return [
     'market_prices' => [
         'feed_url' => env('WFP_MARKET_PRICES_URL', 'https://api.wfp.org/v1/prices'),
         'api_key' => env('WFP_MARKET_PRICES_API_KEY'),
-    ],
-
-    'supabase' => [
-        'url' => env('SUPABASE_URL'),
-        'service_role_key' => env('SUPABASE_SERVICE_ROLE_KEY'),
+        'bulletin_url' => env('MARKET_PRICE_BULLETIN_URL'),
+        'hdx_url' => env(
+            'HDX_WFP_MARKET_PRICES_URL',
+            'https://data.humdata.org/dataset/5090d858-a300-49fe-a953-4ec4e3526fc2/resource/2ff38c1a-a8f7-45b2-9209-090200c859da/download/wfp_food_prices_tza.csv'
+        ),
     ],
 
 ];

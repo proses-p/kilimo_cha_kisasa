@@ -9,9 +9,9 @@ class GeminiService
     protected string $apiKey;
     protected string $url;
 
-    public function __construct()
+    public function __construct(?string $apiKey = null)
     {
-        $this->apiKey = config('services.gemini.api_key');
+        $this->apiKey = $apiKey ?? (config('services.gemini.key') ?: config('services.gemini.api_key') ?: '');
 
         $this->url =
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key={$this->apiKey}";
