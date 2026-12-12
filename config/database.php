@@ -2,6 +2,66 @@
 
 use Illuminate\Support\Str;
 
+$databaseUrl = env('DATABASE_URL');
+$databaseUrlParts = [];
+
+if (is_string($databaseUrl) && trim($databaseUrl) !== '') {
+    $parsedDatabaseUrl = parse_url($databaseUrl);
+    if ($parsedDatabaseUrl === false) {
+        throw new \InvalidArgumentException('DATABASE_URL is malformed.');
+    }
+
+    $databaseUrlParts = $parsedDatabaseUrl;
+}
+
+$databaseUrlOptions = [];
+parse_str($databaseUrlParts['query'] ?? '', $databaseUrlOptions);
+
+$pgsqlHost = (string) ($databaseUrlParts['host'] ?? env('DB_HOST', '127.0.0.1'));
+$isSupabasePooler = str_ends_with(strtolower($pgsqlHost), '.pooler.supabase.com');
+$isSupabaseHost = $isSupabasePooler
+    || str_ends_with(strtolower($pgsqlHost), '.supabase.co');
+$urlUsername = isset($databaseUrlParts['user'])
+    ? trim(rawurldecode($databaseUrlParts['user']))
+    : null;
+$environmentUsername = env('DB_USERNAME');
+if (is_string($environmentUsername)) {
+    $environmentUsername = trim($environmentUsername) ?: null;
+}
+
+if ($isSupabasePooler) {
+    $urlPoolerUsername = is_string($urlUsername)
+        && preg_match('/^postgres\.[a-z0-9-]+$/i', $urlUsername)
+        ? $urlUsername
+        : null;
+    $environmentPoolerUsername = is_string($environmentUsername)
+        && preg_match('/^postgres\.[a-z0-9-]+$/i', $environmentUsername)
+        ? $environmentUsername
+        : null;
+
+    $pgsqlUsername = $urlPoolerUsername ?? $environmentPoolerUsername;
+
+    if (!$pgsqlUsername) {
+        throw new \InvalidArgumentException(
+            'Supabase connections require DB_USERNAME or DATABASE_URL user in postgres.<project-ref> format.'
+        );
+    }
+} else {
+    $pgsqlUsername = $urlUsername ?: ($environmentUsername ?: 'forge');
+}
+
+$pgsqlPassword = isset($databaseUrlParts['pass'])
+    ? rawurldecode($databaseUrlParts['pass'])
+    : env('DB_PASSWORD', '');
+$urlDatabase = isset($databaseUrlParts['path'])
+    ? rawurldecode(ltrim($databaseUrlParts['path'], '/'))
+    : '';
+$pgsqlDatabase = $urlDatabase ?: env('DB_DATABASE', 'forge');
+$pgsqlPort = $databaseUrlParts['port'] ?? env('DB_PORT', '5432');
+$pgsqlSslMode = $isSupabaseHost
+    ? 'require'
+    : (env('DB_SSLMODE') ?: ($databaseUrlOptions['sslmode'] ?? 'prefer'));
+
 return [
 
     /*
@@ -65,17 +125,17 @@ return [
 
         'pgsql' => [
             'driver' => 'pgsql',
-            'url' => env('DATABASE_URL'),
-            'host' => env('DB_HOST', '127.0.0.1'),
-            'port' => env('DB_PORT', '5432'),
-            'database' => env('DB_DATABASE', 'forge'),
-            'username' => env('DB_USERNAME', 'forge'),
-            'password' => env('DB_PASSWORD', ''),
+            'url' => null,
+            'host' => $pgsqlHost,
+            'port' => $pgsqlPort,
+            'database' => $pgsqlDatabase,
+            'username' => $pgsqlUsername,
+            'password' => $pgsqlPassword,
             'charset' => 'utf8',
             'prefix' => '',
             'prefix_indexes' => true,
             'search_path' => 'public',
-            'sslmode' => 'prefer',
+            'sslmode' => $pgsqlSslMode,
         ],
 
         'sqlsrv' => [

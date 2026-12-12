@@ -14,6 +14,9 @@ class Kernel extends ConsoleKernel
     {
          $schedule->command('app:send-activity-reminders')->dailyAt('06:00');
          $schedule->command('market-prices:sync')->everySixHours()->withoutOverlapping();
+         $schedule->call(function () {
+            app(\App\Services\MarketPriceSyncService::class)->sync();
+        })->dailyAt('06:00');
     }
 
     /**

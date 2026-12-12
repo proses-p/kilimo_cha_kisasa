@@ -29,7 +29,11 @@ endpoint when the table is empty or its newest update is older than 24 hours.
 The backend's `DATABASE_URL` must point to the same Supabase PostgreSQL project
 as the frontend's `VITE_SUPABASE_URL`; the database role needs INSERT/UPDATE
 rights on `market_prices`. The sync uses that PostgreSQL connection directly,
-so no Supabase service-role key is required. The service tries the authenticated WFP feed when
+so no Supabase service-role key is required. For the Supabase pooler, use the
+project-scoped username `postgres.<project-ref>` and require SSL. `DATABASE_URL`
+is parsed for the pgsql host, port, database, and credentials; the configuration
+rejects a bare `postgres` username for Supabase hosts instead of trying it.
+The service tries the authenticated WFP feed when
 `WFP_MARKET_PRICES_API_KEY` is configured, then an optional
 `MARKET_PRICE_BULLETIN_URL`, and the public HDX WFP Tanzania CSV feed. External
 requests time out after five seconds. If all feeds fail, a comprehensive
@@ -47,6 +51,13 @@ Only the anon/public key belongs in frontend configuration. The
 public market prices; it does not grant anonymous writes. The Supabase table
 also needs a unique constraint on `(market_key, crop, price_date)` for sync
 upserts.
+
+## AI assistant
+
+Configure `GEMINI_API_KEY` in the backend environment, including the production
+Vercel project. Text and image requests use Gemini 2.5 Flash. The API returns a
+clear configuration or upstream error instead of reporting a successful empty
+reply when Gemini cannot respond.
 
 ## Learning Laravel
 

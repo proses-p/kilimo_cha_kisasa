@@ -11,6 +11,8 @@ class MarketPrice extends Model
         'region',
         'market',
         'district',
+        'latitude',
+        'longitude',
         'crop',
         'price_per_kg',
         'currency',
