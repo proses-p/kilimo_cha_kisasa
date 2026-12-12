@@ -55,9 +55,10 @@ upserts.
 ## AI assistant
 
 Configure `GEMINI_API_KEY` in the backend environment, including the production
-Vercel project. Text and image requests use Gemini 2.5 Flash. The API returns a
-clear configuration or upstream error instead of reporting a successful empty
-reply when Gemini cannot respond.
+Vercel project. Text and image requests use Gemini 3.5 Flash Lite, with Gemini
+3.5 Flash as a fallback if the primary model is unavailable or deprecated. The
+API returns a clear configuration or upstream error instead of reporting a
+successful empty reply when Gemini cannot respond.
 
 ## Learning Laravel
 

@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use Illuminate\Http\Client\Response;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -9,13 +10,14 @@ use RuntimeException;
 
 class GeminiService
 {
+    private const PRIMARY_MODEL = 'gemini-3.5-flash-lite';
+    private const FALLBACK_MODEL = 'gemini-3.5-flash';
+
     protected string $apiKey;
-    protected string $url;
 
     public function __construct(?string $apiKey = null)
     {
         $this->apiKey = trim($apiKey ?? (config('services.gemini.key') ?: config('services.gemini.api_key') ?: env('GEMINI_API_KEY', '')));
-        $this->url = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
     }
 
     public function models(): array
@@ -68,10 +70,15 @@ class GeminiService
             ];
         }
 
-        $response = Http::acceptJson()
-            ->withHeaders(['x-goog-api-key' => $this->apiKey])
-            ->timeout(60)
-            ->post($this->url, $payload);
+        $response = $this->requestModel(self::PRIMARY_MODEL, $payload);
+        if ($this->shouldUseFallback($response)) {
+            Log::warning('Primary Gemini model unavailable; retrying with fallback model.', [
+                'primary_model' => self::PRIMARY_MODEL,
+                'fallback_model' => self::FALLBACK_MODEL,
+                'status' => $response->status(),
+            ]);
+            $response = $this->requestModel(self::FALLBACK_MODEL, $payload);
+        }
 
         if (!$response->successful()) {
             $errorMessage = $response->json('error.message')
@@ -100,6 +107,28 @@ class GeminiService
         }
 
         return $text;
+    }
+
+    private function requestModel(string $model, array $payload): Response
+    {
+        return Http::acceptJson()
+            ->withHeaders(['x-goog-api-key' => $this->apiKey])
+            ->timeout(60)
+            ->post(
+                'https://generativelanguage.googleapis.com/v1beta/models/'.$model.':generateContent',
+                $payload
+            );
+    }
+
+    private function shouldUseFallback(Response $response): bool
+    {
+        if ($response->successful()) {
+            return false;
+        }
+
+        $errorMessage = strtolower((string) $response->json('error.message', ''));
+
+        return $response->status() === 404 || str_contains($errorMessage, 'deprecated');
     }
 
     private function ensureApiKey(): void
