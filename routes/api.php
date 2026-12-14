@@ -11,6 +11,7 @@ use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\CropActivityController;
 use App\Http\Controllers\Api\CropController;
 use App\Http\Controllers\Api\FarmController;
+use App\Http\Controllers\Api\HarvestMarketplaceController;
 use App\Http\Controllers\Api\MarketPriceController;
 use App\Http\Controllers\Api\MarketPriceSyncController;
 use App\Http\Controllers\Api\WeatherController;
@@ -43,6 +44,14 @@ Route::post('/market-prices/sync', [MarketPriceSyncController::class, 'sync'])
 Route::middleware('auth:sanctum')->group(function() {
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::get('/me', [AuthController::class, 'me']);
+
+    Route::post('/harvest-listings', [HarvestMarketplaceController::class, 'storeListing']);
+    Route::get('/harvest-listings/mine', [HarvestMarketplaceController::class, 'myListings']);
+    Route::delete('/harvest-listings/{listing}', [HarvestMarketplaceController::class, 'destroyListing']);
+    Route::post('/harvest-orders', [HarvestMarketplaceController::class, 'storeOrder']);
+    Route::get('/harvest-orders/incoming', [HarvestMarketplaceController::class, 'incomingOrders']);
+    Route::get('/harvest-orders/mine', [HarvestMarketplaceController::class, 'outgoingOrders']);
+    Route::patch('/harvest-orders/{order}/decision', [HarvestMarketplaceController::class, 'decideOrder']);
 
     // farms crud
     Route::apiResource('farms', FarmController::class);

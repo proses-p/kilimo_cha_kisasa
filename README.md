@@ -60,6 +60,31 @@ Vercel project. Text and image requests use Gemini 3.5 Flash Lite, with Gemini
 API returns a clear configuration or upstream error instead of reporting a
 successful empty reply when Gemini cannot respond.
 
+## Soko la Wakulima
+
+Run `supabase/migrations/20261214082500_create_harvest_marketplace.sql` in the
+Supabase SQL editor after the application's `public.users` table exists. Public
+read access is enabled for harvest listings. Buyer orders contain private
+contact information and are read or changed only through Laravel's authenticated
+API. The API performs listing and order writes with the backend database
+connection; the browser never receives a Supabase service-role key.
+
+Visitors can browse `/marketplace`; signed-in users manage listings and
+incoming/outgoing orders at `/dashboard/marketplace`. Apply
+`supabase/migrations/20261214101500_add_buyer_id_to_harvest_orders.sql` before
+deploying the dashboard update so new buyer orders can be associated with their
+account. Existing orders remain unattributed and will not appear in a buyer's
+outgoing-order list.
+
+Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in the frontend project for
+the public listing feed and direct crop-photo uploads. The frontend uploads
+images to the public `harvest-listings` bucket using the anon key and saves the
+resulting public URL through the authenticated Laravel API; no backend
+service-role key or signed-upload endpoint is required. Image uploads are
+limited to JPEG, PNG, and WebP files up to 5 MB. Apply the storage object
+policies in
+`supabase/migrations/20261214094600_allow_public_harvest_photo_storage.sql`.
+
 ## Learning Laravel
 
 Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
