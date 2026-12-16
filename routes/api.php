@@ -12,6 +12,7 @@ use App\Http\Controllers\Api\CropActivityController;
 use App\Http\Controllers\Api\CropController;
 use App\Http\Controllers\Api\FarmController;
 use App\Http\Controllers\Api\HarvestMarketplaceController;
+use App\Http\Controllers\Api\KijiweController;
 use App\Http\Controllers\Api\MarketPriceController;
 use App\Http\Controllers\Api\MarketPriceSyncController;
 use App\Http\Controllers\Api\SoilAnalysisController;
@@ -40,11 +41,17 @@ Route::post('/login', [AuthController::class, 'login']);
 Route::get('/market-prices', [MarketPriceController::class, 'index']);
 Route::post('/market-prices/sync', [MarketPriceSyncController::class, 'sync'])
     ->withoutMiddleware(\Illuminate\Routing\Middleware\ThrottleRequests::class);
+Route::get('/kijiwe/posts', [KijiweController::class, 'index']);
 
 // protected routes with tokens
 Route::middleware('auth:sanctum')->group(function() {
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::get('/me', [AuthController::class, 'me']);
+    Route::get('/kijiwe/premium/posts', [KijiweController::class, 'premiumIndex']);
+    Route::post('/kijiwe/posts', [KijiweController::class, 'storePost']);
+    Route::post('/kijiwe/posts/{postId}/replies', [KijiweController::class, 'storeReply']);
+    Route::post('/kijiwe/posts/{postId}/like', [KijiweController::class, 'toggleLike']);
+    Route::post('/kijiwe/consultations', [KijiweController::class, 'bookConsultation']);
     Route::post('/ai/analyze-soil', [SoilAnalysisController::class, 'analyze']);
 
     Route::post('/harvest-listings', [HarvestMarketplaceController::class, 'storeListing']);
