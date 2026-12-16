@@ -38,7 +38,8 @@ class GeminiService
         string $prompt,
         ?UploadedFile $image = null,
         ?string $imageBase64 = null,
-        ?string $imageMimeType = null
+        ?string $imageMimeType = null,
+        ?string $systemInstruction = null
     ): string {
         $this->ensureApiKey();
         $parts = [['text' => $prompt]];
@@ -48,7 +49,7 @@ class GeminiService
             [$encodedImage, $mimeType] = $this->imagePayload($image, $imageBase64, $imageMimeType);
             $payload['systemInstruction'] = [
                 'parts' => [[
-                    'text' => implode("\n", [
+                    'text' => $systemInstruction ?? implode("\n", [
                         'Wewe ni mtaalamu wa kilimo na mimea nchini Tanzania.',
                         'Jibu kwa Kiswahili wazi na chenye msaada; weka istilahi muhimu za kisayansi au kilimo kwenye mabano.',
                         'Kwa uchunguzi wa picha ya mmea, tumia vichwa hivi vitano vya Markdown:',

@@ -60,6 +60,11 @@ Vercel project. Text and image requests use Gemini 3.5 Flash Lite, with Gemini
 API returns a clear configuration or upstream error instead of reporting a
 successful empty reply when Gemini cannot respond.
 
+The Add New Farm soil analyzer uses the authenticated `POST /api/ai/analyze-soil`
+endpoint and returns a structured Swahili soil assessment. Apply
+`database/migrations/2026_12_16_000000_expand_farm_soil_type_to_text.php`
+before deploying so descriptive AI soil names can be saved.
+
 ## Soko la Wakulima
 
 Run `supabase/migrations/20261214082500_create_harvest_marketplace.sql` in the

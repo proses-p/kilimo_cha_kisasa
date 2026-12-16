@@ -14,6 +14,7 @@ use App\Http\Controllers\Api\FarmController;
 use App\Http\Controllers\Api\HarvestMarketplaceController;
 use App\Http\Controllers\Api\MarketPriceController;
 use App\Http\Controllers\Api\MarketPriceSyncController;
+use App\Http\Controllers\Api\SoilAnalysisController;
 use App\Http\Controllers\Api\WeatherController;
 use App\Services\GeminiService;
 use Illuminate\Http\Request;
@@ -44,6 +45,7 @@ Route::post('/market-prices/sync', [MarketPriceSyncController::class, 'sync'])
 Route::middleware('auth:sanctum')->group(function() {
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::get('/me', [AuthController::class, 'me']);
+    Route::post('/ai/analyze-soil', [SoilAnalysisController::class, 'analyze']);
 
     Route::post('/harvest-listings', [HarvestMarketplaceController::class, 'storeListing']);
     Route::get('/harvest-listings/mine', [HarvestMarketplaceController::class, 'myListings']);

@@ -20,7 +20,7 @@ class UpdateFarmRequest extends FormRequest
             'latitude' => 'nullable|numeric|between:-90,90',
             'longitude' => 'nullable|numeric|between:-180,180',
             'size_acres' => 'sometimes|required|numeric|min:0',
-            'soil_type' => 'sometimes|required|in:clay,sandy,loamy,silty,peaty',
+            'soil_type' => 'sometimes|required|string|max:255',
         ];
     }
 }

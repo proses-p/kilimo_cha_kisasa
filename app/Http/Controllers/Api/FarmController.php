@@ -37,7 +37,7 @@ class FarmController extends Controller
             'latitude' => 'nullable|numeric|between:-90,90',
             'longitude' => 'nullable|numeric|between:-180,180',
             'size_acres' => 'required|numeric|min:0.1',
-            'soil_type' => 'required|in:clay,sandy,loamy,silty,peaty',
+            'soil_type' => 'required|string|max:255',
         ]);
 
         $farm = $request->user()->farms()->create($validated);
@@ -93,7 +93,7 @@ class FarmController extends Controller
             'latitude' => 'nullable|numeric|between:-90,90',
             'longitude' => 'nullable|numeric|between:-180,180',
             'size_acres' => 'required|numeric|min:0.1',
-            'soil_type' => 'required|in:clay,sandy,loamy,silty,peaty',
+            'soil_type' => 'required|string|max:255',
         ]);
 
         $farm->update($validated);
