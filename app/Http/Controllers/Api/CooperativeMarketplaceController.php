@@ -1,0 +1,1168 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Controller;
+use App\Models\BuyerProfile;
+use App\Models\BuyerPurchaseRequest;
+use App\Models\Cooperative;
+use App\Models\CooperativeInventory;
+use App\Models\CooperativeMarketplaceListing;
+use App\Models\CooperativeMembership;
+use App\Models\HarvestContribution;
+use App\Models\MarketplaceTransaction;
+use App\Services\GeminiService;
+use App\Models\MarketPrice;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
+
+class CooperativeMarketplaceController extends Controller
+{
+    public function buyerProfile(Request $request)
+    {
+        $profile = BuyerProfile::where('user_id', $request->user()->id)->first();
+        return response()->json(['success' => true, 'data' => $profile]);
+    }
+
+    public function registerBuyer(Request $request)
+    {
+        $validated = $request->validate([
+            'business_name' => 'required|string|max:180',
+            'registration_number' => 'nullable|string|max:100',
+            'contact_person' => 'required|string|max:150',
+            'business_category' => 'required|string|max:100',
+            'region' => 'required|string|max:120',
+            'district' => 'required|string|max:120',
+            'address' => 'nullable|string|max:255',
+            'phone' => 'required|string|max:30',
+            'email' => 'nullable|email|max:150',
+            'commodities' => 'nullable|array|max:50',
+            'commodities.*' => 'string|max:100',
+        ]);
+
+        $profile = DB::transaction(function () use ($request, $validated) {
+            $profile = BuyerProfile::updateOrCreate(
+                ['user_id' => $request->user()->id],
+                [
+                    ...$validated,
+                    'commodities' => isset($validated['commodities']) ? implode(', ', $validated['commodities']) : null,
+                    'verification_status' => 'pending_verification',
+                ]
+            );
+            return $profile;
+        });
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Maelezo ya mnunuzi yamesajiliwa kwa ukaguzi.',
+            'data' => $profile,
+        ], 201);
+    }
+
+    public function verifyBuyer(Request $request, BuyerProfile $profile)
+    {
+        abort_unless($request->user()->isAdmin(), 403);
+        $validated = $request->validate([
+            'status' => ['required', Rule::in(['under_review', 'verified', 'rejected', 'suspended'])],
+            'notes' => 'nullable|string|max:3000',
+        ]);
+        $profile->update([
+            'verification_status' => $validated['status'],
+            'verification_notes' => $validated['notes'] ?? null,
+            'verified_by' => $validated['status'] === 'verified' ? $request->user()->id : null,
+            'verified_at' => $validated['status'] === 'verified' ? now() : null,
+        ]);
+        return response()->json(['success' => true, 'data' => $profile]);
+    }
+
+    public function adminBuyers(Request $request)
+    {
+        abort_unless($request->user()->isAdmin(), 403);
+        $query = BuyerProfile::query()->with('user:id,name,email,phone');
+        if ($request->filled('status')) {
+            $query->where('verification_status', $request->string('status'));
+        }
+        return response()->json(['success' => true, 'data' => $query->latest()->paginate(25)]);
+    }
+
+    public function buyerDocument(Request $request)
+    {
+        $profile = BuyerProfile::where('user_id', $request->user()->id)->firstOrFail();
+        $validated = $request->validate([
+            'document_type' => 'required|string|max:80',
+            'title' => 'required|string|max:180',
+            'document' => 'required|file|mimes:pdf,jpeg,png,webp|max:10240',
+        ]);
+        $file = $request->file('document');
+        $path = $file->store("buyers/{$profile->id}", 'local');
+        $document = DB::table('buyer_verification_documents')->insertGetId([
+            'buyer_profile_id' => $profile->id,
+            'uploaded_by' => $request->user()->id,
+            'document_type' => $validated['document_type'],
+            'title' => $validated['title'],
+            'file_path' => $path,
+            'mime_type' => $file->getMimeType() ?: 'application/octet-stream',
+            'file_size' => $file->getSize() ?: 0,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        return response()->json(['success' => true, 'data' => ['id' => $document]]);
+    }
+
+    public function contribute(Request $request, Cooperative $cooperative)
+    {
+        $this->requireActiveMember($request, $cooperative);
+        $validated = $request->validate([
+            'product' => 'required|string|max:120',
+            'variety' => 'nullable|string|max:120',
+            'quantity' => 'required|numeric|min:0.001',
+            'unit' => 'required|in:kg,tonne,bag,crate,piece',
+            'bag_weight_kg' => 'nullable|required_if:unit,bag|numeric|min:0.001',
+            'quality' => 'nullable|string|max:60',
+            'harvest_date' => 'required|date',
+            'harvest_location' => 'nullable|string|max:255',
+            'notes' => 'nullable|string|max:3000',
+            'photo' => 'nullable|image|mimes:jpeg,png,webp|max:5120',
+        ]);
+
+        $photoPath = null;
+        if ($request->hasFile('photo')) {
+            $photoPath = $request->file('photo')->store("harvests/{$cooperative->id}", 'local');
+        }
+
+        $contribution = HarvestContribution::create([
+            ...$validated,
+            'cooperative_id' => $cooperative->id,
+            'farmer_id' => $request->user()->id,
+            'status' => 'submitted',
+            'photo_path' => $photoPath,
+        ]);
+
+        DB::table('harvest_contribution_audits')->insert([
+            'contribution_id' => $contribution->id,
+            'actor_id' => $request->user()->id,
+            'from_status' => null,
+            'to_status' => 'submitted',
+            'quantity_before' => null,
+            'quantity_after' => $validated['quantity'],
+            'verified_quantity_before' => null,
+            'verified_quantity_after' => null,
+            'notes' => 'Mavuno yaliwasilishwa.',
+            'created_at' => now(),
+        ]);
+
+        return response()->json(['success' => true, 'data' => $contribution], 201);
+    }
+
+    public function contributions(Request $request, Cooperative $cooperative)
+    {
+        $this->requireActiveMember($request, $cooperative);
+        $query = HarvestContribution::where('cooperative_id', $cooperative->id);
+        if (!$this->isOfficial($request, $cooperative) && !$request->user()->isAdmin()) {
+            $query->where('farmer_id', $request->user()->id);
+        }
+        return response()->json([
+            'success' => true,
+            'data' => $query->with('farmer:id,name')->latest()->paginate(25),
+        ]);
+    }
+
+    public function verifyContribution(Request $request, HarvestContribution $contribution)
+    {
+        $cooperative = $contribution->cooperative;
+        $this->requireOfficial($request, $cooperative);
+        $validated = $request->validate([
+            'status' => ['required', Rule::in(['verified', 'rejected', 'corrected'])],
+            'verified_quantity' => 'required_if:status,verified,corrected|nullable|numeric|min:0',
+            'quality' => 'nullable|string|max:60',
+            'notes' => 'nullable|string|max:3000',
+        ]);
+
+        $contribution = DB::transaction(function () use ($request, $contribution, $validated) {
+            $locked = HarvestContribution::whereKey($contribution->id)->lockForUpdate()->firstOrFail();
+            $from = $locked->status;
+            $verifiedBefore = $locked->verified_quantity;
+            $verifiedQuantity = $validated['status'] === 'rejected'
+                ? null
+                : (float) ($validated['verified_quantity'] ?? $locked->quantity);
+
+            $locked->update([
+                'status' => $validated['status'],
+                'verified_quantity' => $verifiedQuantity,
+                'quality' => $validated['quality'] ?? $locked->quality,
+                'verified_by' => $request->user()->id,
+                'verified_at' => now(),
+                'verification_notes' => $validated['notes'] ?? null,
+            ]);
+
+            if ($validated['status'] === 'verified' || $validated['status'] === 'corrected') {
+                $this->addVerifiedInventory($locked, $verifiedBefore, $verifiedQuantity, $request);
+            }
+
+            DB::table('harvest_contribution_audits')->insert([
+                'contribution_id' => $locked->id,
+                'actor_id' => $request->user()->id,
+                'from_status' => $from,
+                'to_status' => $locked->status,
+                'quantity_before' => $locked->quantity,
+                'quantity_after' => $locked->quantity,
+                'verified_quantity_before' => $verifiedBefore,
+                'verified_quantity_after' => $verifiedQuantity,
+                'notes' => $validated['notes'] ?? null,
+                'created_at' => now(),
+            ]);
+            return $locked;
+        });
+
+        return response()->json(['success' => true, 'data' => $contribution]);
+    }
+
+    public function inventory(Request $request, Cooperative $cooperative)
+    {
+        $this->requireActiveMember($request, $cooperative);
+        $inventories = CooperativeInventory::where('cooperative_id', $cooperative->id)
+            ->orderBy('product')
+            ->get();
+        return response()->json(['success' => true, 'data' => $inventories]);
+    }
+
+    public function createListing(Request $request, Cooperative $cooperative)
+    {
+        $this->requireOfficial($request, $cooperative);
+        $validated = $request->validate([
+            'inventory_id' => 'required|integer',
+            'title' => 'required|string|max:180',
+            'quantity' => 'required|numeric|min:0.001',
+            'asking_price' => 'required|numeric|min:0.01',
+            'currency' => 'nullable|in:TZS',
+            'price_unit' => 'required|in:kg,bag,tonne,crate,piece',
+            'harvest_period_start' => 'nullable|date',
+            'harvest_period_end' => 'nullable|date|after_or_equal:harvest_period_start',
+            'region' => 'required|string|max:120',
+            'district' => 'required|string|max:120',
+            'delivery_options' => 'nullable|string|max:3000',
+            'description' => 'nullable|string|max:3000',
+        ]);
+
+        $listing = DB::transaction(function () use ($request, $cooperative, $validated) {
+            $inventory = CooperativeInventory::whereKey($validated['inventory_id'])
+                ->where('cooperative_id', $cooperative->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $requestedKg = $this->quantityToKg((float) $validated['quantity'], $inventory->unit);
+            $availableKg = (float) $inventory->available_quantity;
+            if ($requestedKg > $availableKg + 0.0005) {
+                throw ValidationException::withMessages([
+                    'quantity' => ['Kiasi kinazidi hesabu iliyothibitishwa na inayopatikana.'],
+                ]);
+            }
+
+            return CooperativeMarketplaceListing::create([
+                'cooperative_id' => $cooperative->id,
+                'inventory_id' => $inventory->id,
+                'created_by' => $request->user()->id,
+                'title' => $validated['title'],
+                'product' => $inventory->product,
+                'variety' => $inventory->variety,
+                'quantity' => $validated['quantity'],
+                'unit' => $inventory->unit,
+                'quality' => $inventory->quality,
+                'harvest_period_start' => $validated['harvest_period_start'] ?? null,
+                'harvest_period_end' => $validated['harvest_period_end'] ?? null,
+                'asking_price' => $validated['asking_price'],
+                'currency' => $validated['currency'] ?? 'TZS',
+                'price_unit' => $validated['price_unit'],
+                'region' => $validated['region'],
+                'district' => $validated['district'],
+                'delivery_options' => $validated['delivery_options'] ?? null,
+                'description' => $validated['description'] ?? null,
+                'status' => 'published',
+            ]);
+        });
+
+        return response()->json(['success' => true, 'data' => $listing], 201);
+    }
+
+    public function listings(Request $request)
+    {
+        $validated = $request->validate([
+            'product' => 'nullable|string|max:120',
+            'region' => 'nullable|string|max:120',
+            'district' => 'nullable|string|max:120',
+            'quality' => 'nullable|string|max:60',
+            'min_quantity' => 'nullable|numeric|min:0',
+            'max_price' => 'nullable|numeric|min:0',
+        ]);
+        $query = CooperativeMarketplaceListing::where('status', 'published')
+            ->whereHas('cooperative', fn ($q) => $q->where('verification_status', 'verified'))
+            ->with('cooperative:id,name,region,district,verification_status');
+        foreach (['product', 'region', 'district', 'quality'] as $field) {
+            if (!empty($validated[$field])) {
+                $query->where($field, 'ilike', "%{$validated[$field]}%");
+            }
+        }
+        if (!empty($validated['min_quantity'])) {
+            $query->where('quantity', '>=', $validated['min_quantity']);
+        }
+        if (!empty($validated['max_price'])) {
+            $query->where('asking_price', '<=', $validated['max_price']);
+        }
+        return response()->json(['success' => true, 'data' => $query->latest()->paginate(25)]);
+    }
+
+    public function createPurchaseRequest(Request $request)
+    {
+        $profile = BuyerProfile::where('user_id', $request->user()->id)->first();
+        if (!$profile || $profile->verification_status !== 'verified') {
+            throw ValidationException::withMessages([
+                'buyer_profile' => ['Lazima usajiliwe na uhakikishwe kama mnunuzi kwanza.'],
+            ]);
+        }
+        $validated = $request->validate([
+            'listing_id' => 'required|integer|exists:cooperative_marketplace_listings,id',
+            'requested_quantity' => 'required|numeric|min:0.001',
+            'proposed_price' => 'required|numeric|min:0.01',
+            'delivery_location' => 'required|string|max:255',
+            'preferred_delivery_date' => 'nullable|date',
+            'requirements' => 'nullable|string|max:3000',
+        ]);
+
+        $purchase = DB::transaction(function () use ($request, $profile, $validated) {
+            $listing = CooperativeMarketplaceListing::whereKey($validated['listing_id'])
+                ->where('status', 'published')
+                ->lockForUpdate()
+                ->firstOrFail();
+            $cooperative = Cooperative::whereKey($listing->cooperative_id)
+                ->where('verification_status', 'verified')
+                ->lockForUpdate()
+                ->firstOrFail();
+            $inventory = CooperativeInventory::whereKey($listing->inventory_id)->lockForUpdate()->firstOrFail();
+            $available = (float) $inventory->available_quantity;
+            $requestedKg = $this->quantityToKg((float) $validated['requested_quantity'], $listing->unit);
+            if ($requestedKg > $available + 0.0005) {
+                throw ValidationException::withMessages([
+                    'requested_quantity' => ['Kiasi kinachohitajika kinazidi hesabu inayopatikana.'],
+                ]);
+            }
+
+            $purchase = BuyerPurchaseRequest::create([
+                'buyer_profile_id' => $profile->id,
+                'listing_id' => $listing->id,
+                'cooperative_id' => $cooperative->id,
+                'product' => $listing->product,
+                'requested_quantity' => $validated['requested_quantity'],
+                'unit' => $listing->unit,
+                'quality' => $listing->quality,
+                'proposed_price' => $validated['proposed_price'],
+                'currency' => $listing->currency,
+                'delivery_location' => $validated['delivery_location'],
+                'preferred_delivery_date' => $validated['preferred_delivery_date'] ?? null,
+                'requirements' => $validated['requirements'] ?? null,
+                'status' => 'request_submitted',
+            ]);
+            DB::table('purchase_request_events')->insert([
+                'purchase_request_id' => $purchase->id,
+                'actor_id' => $request->user()->id,
+                'from_status' => null,
+                'to_status' => 'request_submitted',
+                'quantity' => $validated['requested_quantity'],
+                'price' => $validated['proposed_price'],
+                'notes' => 'Ombi la kununua limewasilishwa.',
+                'created_at' => now(),
+            ]);
+            return $purchase;
+        });
+
+        return response()->json(['success' => true, 'data' => $purchase], 201);
+    }
+
+    public function purchaseRequests(Request $request)
+    {
+        $query = BuyerPurchaseRequest::with(['listing.cooperative']);
+        $profile = BuyerProfile::where('user_id', $request->user()->id)->first();
+        if ($profile) {
+            $query->where('buyer_profile_id', $profile->id);
+        } else {
+            $query->whereRaw('1 = 0');
+        }
+        return response()->json(['success' => true, 'data' => $query->latest()->paginate(25)]);
+    }
+
+    public function cooperativeRequests(Request $request, Cooperative $cooperative)
+    {
+        $this->requireOfficial($request, $cooperative);
+        $requests = BuyerPurchaseRequest::where('cooperative_id', $cooperative->id)
+            ->with('buyerProfile')
+            ->latest()
+            ->paginate(25);
+        return response()->json(['success' => true, 'data' => $requests]);
+    }
+
+    public function negotiatePurchase(Request $request, BuyerPurchaseRequest $purchase)
+    {
+        $validated = $request->validate([
+            'action' => 'required|in:review,counter,accept,reject',
+            'counter_quantity' => 'nullable|numeric|min:0.001',
+            'counter_price' => 'nullable|numeric|min:0.01',
+            'notes' => 'nullable|string|max:3000',
+        ]);
+        $cooperative = Cooperative::whereKey($purchase->cooperative_id)->firstOrFail();
+        $this->requireOfficial($request, $cooperative);
+
+        $purchase = DB::transaction(function () use ($request, $purchase, $validated) {
+            $locked = BuyerPurchaseRequest::whereKey($purchase->id)->lockForUpdate()->firstOrFail();
+            $validActions = match ($validated['action']) {
+                'review' => ['request_submitted'],
+                'counter' => ['request_submitted', 'under_review', 'negotiation'],
+                'accept' => ['request_submitted', 'under_review', 'negotiation'],
+                'reject' => ['request_submitted', 'under_review', 'negotiation'],
+            };
+            if (!in_array($locked->status, $validActions, true)) {
+                throw ValidationException::withMessages(['action' => ['Ombi haliko katika hali inayoweza kubadilishwa.']]);
+            }
+            $from = $locked->status;
+            $to = match ($validated['action']) {
+                'review' => 'under_review',
+                'counter' => 'negotiation',
+                'accept' => 'accepted',
+                'reject' => 'cancelled',
+            };
+            $locked->update([
+                'status' => $to,
+                'status_notes' => $validated['notes'] ?? null,
+                'counter_quantity' => $validated['counter_quantity'] ?? $locked->counter_quantity,
+                'counter_price' => $validated['counter_price'] ?? $locked->counter_price,
+            ]);
+            DB::table('purchase_request_events')->insert([
+                'purchase_request_id' => $locked->id,
+                'actor_id' => $request->user()->id,
+                'from_status' => $from,
+                'to_status' => $to,
+                'quantity' => $validated['counter_quantity'] ?? null,
+                'price' => $validated['counter_price'] ?? null,
+                'notes' => $validated['notes'] ?? null,
+                'created_at' => now(),
+            ]);
+            return $locked;
+        });
+
+        return response()->json(['success' => true, 'data' => $purchase]);
+    }
+
+    public function confirmPurchase(Request $request, BuyerPurchaseRequest $purchase)
+    {
+        $cooperative = Cooperative::whereKey($purchase->cooperative_id)->firstOrFail();
+        $this->requireOfficial($request, $cooperative);
+
+        $transaction = DB::transaction(function () use ($request, $purchase) {
+            $locked = BuyerPurchaseRequest::whereKey($purchase->id)->lockForUpdate()->firstOrFail();
+            if (!in_array($locked->status, ['accepted', 'negotiation'], true)) {
+                throw ValidationException::withMessages(['purchase' => ['Ombi halijakubaliwa kwa miamala.']]);
+            }
+            $listing = CooperativeMarketplaceListing::whereKey($locked->listing_id)->lockForUpdate()->firstOrFail();
+            $inventory = CooperativeInventory::whereKey($listing->inventory_id)->lockForUpdate()->firstOrFail();
+            $quantity = (float) ($locked->counter_quantity ?: $locked->requested_quantity);
+            $price = (float) ($locked->counter_price ?: $locked->proposed_price);
+            $quantityKg = $this->quantityToKg($quantity, $listing->unit);
+            $availableKg = (float) $inventory->available_quantity;
+            if ($quantityKg > $availableKg + 0.0005) {
+                throw ValidationException::withMessages(['quantity' => ['Hisa imepungua kwa muda; ombi haliwezi kuthibitishwa.']]);
+            }
+
+            $locked->update(['status' => 'confirmed']);
+            $inventory->update([
+                'available_quantity' => $availableKg - $quantityKg,
+                'reserved_quantity' => (float) $inventory->reserved_quantity + $quantityKg,
+            ]);
+            DB::table('inventory_ledgers')->insert([
+                'inventory_id' => $inventory->id,
+                'actor_id' => $request->user()->id,
+                'contribution_id' => null,
+                'entry_type' => 'buyer_reservation',
+                'quantity_change' => -$quantityKg,
+                'available_before' => $availableKg,
+                'available_after' => $availableKg - $quantityKg,
+                'notes' => "Uhifadhi wa ombi la ununuzi {$locked->id}",
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            $grossUnitQuantity = match ($listing->price_unit) {
+                'tonne' => $quantity * 1000,
+                'bag' => $quantity * 100,
+                'crate', 'piece' => $quantity,
+                default => $quantityKg,
+            };
+            $gross = round($grossUnitQuantity * $price, 2);
+            $transaction = MarketplaceTransaction::create([
+                'purchase_request_id' => $locked->id,
+                'listing_id' => $listing->id,
+                'cooperative_id' => $listing->cooperative_id,
+                'buyer_profile_id' => $locked->buyer_profile_id,
+                'agreed_quantity' => $quantity,
+                'unit' => $listing->unit,
+                'agreed_price' => $price,
+                'currency' => $locked->currency,
+                'gross_amount' => $gross,
+                'transport_cost' => 0,
+                'other_expenses' => 0,
+                'cooperative_deduction' => 0,
+                'distributable_amount' => $gross,
+                'status' => 'confirmed',
+                'confirmed_at' => now(),
+            ]);
+            DB::table('transaction_events')->insert([
+                'transaction_id' => $transaction->id,
+                'actor_id' => $request->user()->id,
+                'from_status' => null,
+                'to_status' => 'confirmed',
+                'notes' => 'Ununuzi ulithibitishwa na orodha ya hesabu ilihifadhiwa.',
+                'created_at' => now(),
+            ]);
+            return $transaction;
+        });
+
+        return response()->json(['success' => true, 'data' => $transaction], 201);
+    }
+
+    public function transactionStatus(Request $request, MarketplaceTransaction $transaction)
+    {
+        $cooperative = Cooperative::whereKey($transaction->cooperative_id)->firstOrFail();
+        $profile = BuyerProfile::whereKey($transaction->buyer_profile_id)->first();
+        $isBuyer = $profile && (int) $profile->user_id === (int) $request->user()->id;
+        if (!$isBuyer) {
+            $this->requireOfficial($request, $cooperative);
+        }
+        $validated = $request->validate([
+            'status' => ['required', Rule::in([
+                'awaiting_payment', 'paid', 'preparing_delivery', 'dispatched',
+                'delivered', 'completed', 'cancelled', 'disputed',
+            ])],
+            'notes' => 'nullable|string|max:3000',
+        ]);
+        $allowed = [
+            'confirmed' => ['awaiting_payment', 'paid', 'cancelled', 'disputed'],
+            'awaiting_payment' => ['paid', 'cancelled', 'disputed'],
+            'paid' => ['preparing_delivery', 'disputed'],
+            'preparing_delivery' => ['dispatched', 'cancelled', 'disputed'],
+            'dispatched' => ['delivered', 'disputed'],
+            'delivered' => ['completed', 'disputed'],
+        ];
+        if (!in_array($validated['status'], $allowed[$transaction->status] ?? [], true)) {
+            throw ValidationException::withMessages(['status' => ['Mpito wa hali hii hauruhusiwi.']]);
+        }
+        $from = $transaction->status;
+        $transaction->update(['status' => $validated['status']]);
+        DB::table('transaction_events')->insert([
+            'transaction_id' => $transaction->id,
+            'actor_id' => $request->user()->id,
+            'from_status' => $from,
+            'to_status' => $validated['status'],
+            'notes' => $validated['notes'] ?? null,
+            'created_at' => now(),
+        ]);
+        return response()->json(['success' => true, 'data' => $transaction]);
+    }
+
+    public function createLogistics(Request $request, MarketplaceTransaction $transaction)
+    {
+        $cooperative = Cooperative::whereKey($transaction->cooperative_id)->firstOrFail();
+        $this->requireOfficial($request, $cooperative);
+        $validated = $request->validate([
+            'provider_name' => 'nullable|string|max:180',
+            'vehicle_details' => 'nullable|string|max:255',
+            'pickup_location' => 'required|string|max:255',
+            'delivery_location' => 'required|string|max:255',
+            'estimated_cost' => 'nullable|numeric|min:0',
+            'expected_delivery_date' => 'nullable|date',
+            'notes' => 'nullable|string|max:3000',
+        ]);
+        $assignment = DB::table('logistics_assignments')->insertGetId([
+            ...$validated,
+            'transaction_id' => $transaction->id,
+            'status' => 'awaiting_collection',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        return response()->json(['success' => true, 'data' => ['id' => $assignment]]);
+    }
+
+    public function confirmDelivery(Request $request, int $assignmentId)
+    {
+        $assignment = DB::table('logistics_assignments')->where('id', $assignmentId)->first();
+        abort_if(!$assignment, 404);
+        $transaction = MarketplaceTransaction::findOrFail($assignment->transaction_id);
+        $profile = BuyerProfile::whereKey($transaction->buyer_profile_id)->first();
+        $cooperative = Cooperative::whereKey($transaction->cooperative_id)->firstOrFail();
+        $isBuyer = $profile && (int) $profile->user_id === (int) $request->user()->id;
+        if (!$isBuyer) {
+            $this->requireOfficial($request, $cooperative);
+        }
+
+        $validated = $request->validate([
+            'delivered_quantity' => 'required|numeric|min:0',
+            'accepted_quantity' => 'required|numeric|min:0',
+            'rejected_quantity' => 'nullable|numeric|min:0',
+            'proof' => 'nullable|file|mimes:pdf,jpeg,png,webp|max:10240',
+            'notes' => 'nullable|string|max:3000',
+        ]);
+        $proofPath = $request->hasFile('proof')
+            ? $request->file('proof')->store("deliveries/{$assignmentId}", 'local')
+            : null;
+
+        DB::transaction(function () use ($request, $assignment, $transaction, $validated, $proofPath) {
+            DB::table('delivery_confirmations')->insert([
+                'assignment_id' => $assignment->id,
+                'confirmed_by' => $request->user()->id,
+                'delivered_quantity' => $validated['delivered_quantity'],
+                'accepted_quantity' => $validated['accepted_quantity'],
+                'rejected_quantity' => $validated['rejected_quantity'] ?? 0,
+                'proof_path' => $proofPath,
+                'notes' => $validated['notes'] ?? null,
+                'confirmed_at' => now(),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+            DB::table('logistics_assignments')->where('id', $assignment->id)->update([
+                'status' => 'delivered',
+                'updated_at' => now(),
+            ]);
+            $transaction->update(['status' => 'delivered']);
+        });
+
+        return response()->json(['success' => true, 'message' => 'Usafirishaji umehakikiwa.']);
+    }
+
+    public function recordPayment(Request $request, MarketplaceTransaction $transaction)
+    {
+        $cooperative = Cooperative::whereKey($transaction->cooperative_id)->firstOrFail();
+        $profile = BuyerProfile::whereKey($transaction->buyer_profile_id)->first();
+        $isBuyer = $profile && (int) $profile->user_id === (int) $request->user()->id;
+        if (!$isBuyer) {
+            $this->requireOfficial($request, $cooperative);
+        }
+        $validated = $request->validate([
+            'amount' => 'required|numeric|min:0.01',
+            'method' => 'required|string|max:60',
+            'reference' => 'nullable|string|max:180',
+            'status' => 'required|in:pending,partially_paid,paid,failed,disputed,refunded',
+            'paid_at' => 'nullable|required_if:status,paid|date',
+            'notes' => 'nullable|string|max:3000',
+        ]);
+        $id = DB::table('payment_records')->insertGetId([
+            'transaction_id' => $transaction->id,
+            'amount' => $validated['amount'],
+            'currency' => $transaction->currency,
+            'method' => $validated['method'],
+            'reference' => $validated['reference'] ?? null,
+            'status' => $validated['status'],
+            'paid_at' => $validated['paid_at'] ?? null,
+            'recorded_by' => $request->user()->id,
+            'notes' => $validated['notes'] ?? null,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        if ($validated['status'] === 'paid') {
+            $transaction->update(['status' => 'paid']);
+        }
+        return response()->json(['success' => true, 'data' => ['id' => $id]]);
+    }
+
+    public function calculatePayouts(Request $request, MarketplaceTransaction $transaction)
+    {
+        $cooperative = Cooperative::whereKey($transaction->cooperative_id)->firstOrFail();
+        $this->requireOfficial($request, $cooperative);
+        $validated = $request->validate([
+            'transport_cost' => 'nullable|numeric|min:0',
+            'other_expenses' => 'nullable|numeric|min:0',
+            'cooperative_deduction' => 'nullable|numeric|min:0',
+        ]);
+
+        $payouts = DB::transaction(function () use ($request, $transaction, $validated) {
+            $transaction = MarketplaceTransaction::whereKey($transaction->id)->lockForUpdate()->firstOrFail();
+            $cost = (float) ($validated['transport_cost'] ?? 0);
+            $expenses = (float) ($validated['other_expenses'] ?? 0);
+            $deduction = (float) ($validated['cooperative_deduction'] ?? 0);
+            $distributable = round((float) $transaction->gross_amount - $cost - $expenses - $deduction, 2);
+            if ($distributable < 0) {
+                throw ValidationException::withMessages([
+                    'cooperative_deduction' => ['Gharama na makato yanazidi jumla ya mauzo.'],
+                ]);
+            }
+            $transaction->update([
+                'transport_cost' => $cost,
+                'other_expenses' => $expenses,
+                'cooperative_deduction' => $deduction,
+                'distributable_amount' => $distributable,
+            ]);
+
+            $contributions = DB::table('harvest_contributions')
+                ->where('cooperative_id', $transaction->cooperative_id)
+                ->where('status', 'verified')
+                ->whereNotNull('verified_quantity')
+                ->when(
+                    $listing = CooperativeMarketplaceListing::find($transaction->listing_id),
+                    fn ($query) => $query->where('product', $listing->product)
+                )
+                ->select('farmer_id', DB::raw('SUM(verified_quantity) as verified_quantity'))
+                ->groupBy('farmer_id')
+                ->get();
+            $total = (float) $contributions->sum('verified_quantity');
+            if ($total <= 0) {
+                throw ValidationException::withMessages([
+                    'contributions' => ['Hakuna mchango uliohakikiwa wa kugawa fedha.'],
+                ]);
+            }
+            DB::table('farmer_payouts')->where('transaction_id', $transaction->id)->delete();
+            $payoutRows = [];
+            foreach ($contributions as $contribution) {
+                $verified = (float) $contribution->verified_quantity;
+                $percentage = $verified / $total;
+                $payoutRows[] = [
+                    'transaction_id' => $transaction->id,
+                    'farmer_id' => $contribution->farmer_id,
+                    'verified_contribution' => $verified,
+                    'contribution_percentage' => round($percentage, 5),
+                    'allocated_amount' => round($distributable * $percentage, 2),
+                    'status' => 'calculated',
+                    'payment_reference' => null,
+                    'paid_at' => null,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ];
+            }
+            DB::table('farmer_payouts')->insert($payoutRows);
+            return $payoutRows;
+        });
+
+        return response()->json(['success' => true, 'data' => $payouts]);
+    }
+
+    public function publicStats()
+    {
+        $topCrops = CooperativeInventory::query()
+            ->where('available_quantity', '>', 0)
+            ->select('product')
+            ->selectRaw('SUM(available_quantity) as available_quantity')
+            ->groupBy('product')
+            ->orderByDesc('available_quantity')
+            ->limit(5)
+            ->get()
+            ->map(fn ($row) => [
+                'crop' => $row->product,
+                'available_quantity' => (float) $row->available_quantity,
+            ]);
+
+        return response()->json([
+            'success' => true,
+            'data' => [
+                'verified_cooperatives' => Cooperative::where('verification_status', 'verified')->count(),
+                'verified_buyers' => BuyerProfile::where('verification_status', 'verified')->count(),
+                'active_members' => \App\Models\CooperativeMembership::where('status', 'active')->count(),
+                'verified_inventory' => CooperativeInventory::sum('verified_quantity'),
+                'published_listings' => CooperativeMarketplaceListing::where('status', 'published')->count(),
+                'completed_transactions' => MarketplaceTransaction::where('status', 'completed')->count(),
+                'top_crops' => $topCrops,
+            ],
+        ]);
+    }
+
+    public function workspace(Request $request, Cooperative $cooperative)
+    {
+        $this->requireActiveMember($request, $cooperative);
+
+        $contributions = HarvestContribution::query()
+            ->where('cooperative_id', $cooperative->id)
+            ->whereIn('status', ['submitted', 'pending_verification', 'verified', 'corrected'])
+            ->with('farmer:id,name,phone')
+            ->latest('harvest_date')
+            ->latest()
+            ->get();
+
+        $bagTotals = [];
+        $memberTotals = [];
+        foreach ($contributions as $contribution) {
+            $bagWeight = (float) ($contribution->bag_weight_kg
+                ?: $cooperative->default_bag_weight_kg
+                ?: 0);
+            $quantity = (float) ($contribution->verified_quantity ?? $contribution->quantity);
+            $bags = match ($contribution->unit) {
+                'bag' => $quantity,
+                'kg' => $bagWeight > 0 ? $quantity / $bagWeight : 0,
+                'tonne' => $bagWeight > 0 ? ($quantity * 1000) / $bagWeight : 0,
+                default => 0,
+            };
+            $bagTotals[$contribution->product] = ($bagTotals[$contribution->product] ?? 0) + $bags;
+            $memberTotals[$contribution->farmer_id][$contribution->product] =
+                ($memberTotals[$contribution->farmer_id][$contribution->product] ?? 0) + $bags;
+        }
+
+        $opportunities = [];
+        $weightedBagWeight = (float) ($cooperative->default_bag_weight_kg ?: 100);
+        $bagContributionWeights = $contributions
+            ->whereNotNull('bag_weight_kg')
+            ->pluck('bag_weight_kg')
+            ->map(fn ($value) => (float) $value);
+        if ($bagContributionWeights->isNotEmpty()) {
+            $weightedBagWeight = $bagContributionWeights->average();
+        }
+
+        foreach ($bagTotals as $product => $totalBags) {
+            $normalized = strtolower(trim((string) $product));
+            $marketRows = MarketPrice::query()
+                ->whereRaw('lower(crop) LIKE ?', ['%'.$normalized.'%'])
+                ->orderByDesc('price_date')
+                ->get();
+
+            $latestByRegion = [];
+            foreach ($marketRows as $row) {
+                $region = trim((string) $row->region);
+                if ($region === '' || isset($latestByRegion[$region])) continue;
+                $latestByRegion[$region] = $row;
+            }
+
+            foreach ($latestByRegion as $region => $row) {
+                $rate = DB::table('transport_rates')
+                    ->whereRaw('lower(origin_region) = ?', [strtolower($cooperative->region)])
+                    ->whereRaw('lower(destination_region) = ?', [strtolower($region)])
+                    ->orderByDesc('effective_at')
+                    ->first();
+
+                if (!$rate) continue;
+
+                $pricePerKg = (float) $row->price_per_kg;
+                $bagCount = (float) $totalBags;
+                $gross = round($bagCount * $weightedBagWeight * $pricePerKg, 2);
+                $transport = round($bagCount * (float) $rate->cost_per_bag, 2);
+                $fundPercent = (float) ($cooperative->development_fund_percent ?: 0);
+                $fundAmount = round($gross * $fundPercent / 100, 2);
+                $net = round($gross - $transport - $fundAmount, 2);
+                $payoutPerFarmer = [];
+                foreach ($memberTotals as $farmerId => $totals) {
+                    $farmerBags = (float) ($totals[$product] ?? 0);
+                    $share = $bagCount > 0 ? $farmerBags / $bagCount : 0;
+                    $payoutPerFarmer[$farmerId] = round($net * $share, 2);
+                }
+
+                $payoutDate = now()->addDays(
+                    (int) $rate->transit_days + (int) $rate->settlement_days
+                )->toDateString();
+
+                $opportunities[] = [
+                    'crop' => $product,
+                    'region' => $region,
+                    'market' => $row->market,
+                    'source' => $row->source,
+                    'price_date' => optional($row->price_date)->toDateString(),
+                    'price_per_kg' => $pricePerKg,
+                    'bag_weight_kg' => round($weightedBagWeight, 3),
+                    'total_bags' => round($bagCount, 3),
+                    'gross_revenue' => $gross,
+                    'transport_cost' => $transport,
+                    'development_fund_percent' => $fundPercent,
+                    'development_fund_amount' => $fundAmount,
+                    'net_profit' => $net,
+                    'payout_per_farmer' => $payoutPerFarmer,
+                    'estimated_payout_date' => $payoutDate,
+                    'transit_days' => (int) $rate->transit_days,
+                    'settlement_days' => (int) $rate->settlement_days,
+                    'classification' => 'actual_market_price_with_documented_transport_rate',
+                ];
+            }
+        }
+
+        usort($opportunities, fn ($a, $b) => $b['net_profit'] <=> $a['net_profit']);
+
+        $memberLedger = $contributions->map(fn ($contribution) => [
+            'id' => $contribution->id,
+            'farmer_name' => $contribution->farmer?->name,
+            'farmer_phone' => $contribution->farmer?->phone,
+            'crop' => $contribution->product,
+            'bags' => (float) $contribution->quantity,
+            'bag_weight_kg' => $contribution->bag_weight_kg
+                ? (float) $contribution->bag_weight_kg
+                : (float) ($cooperative->default_bag_weight_kg ?: 0),
+            'harvest_date' => optional($contribution->harvest_date)->toDateString(),
+            'status' => $contribution->status,
+            'payment_status' => 'in_progress',
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'data' => [
+                'cooperative' => [
+                    'id' => $cooperative->id,
+                    'name' => $cooperative->name,
+                    'region' => $cooperative->region,
+                    'district' => $cooperative->district,
+                    'village' => $cooperative->village,
+                    'chairperson_name' => $cooperative->chairperson_name,
+                    'chairperson_title' => $cooperative->chairperson_title,
+                    'chairperson_signature_path' => $cooperative->chairperson_signature_path,
+                    'cover_image_path' => $cooperative->cover_image_path,
+                    'default_bag_weight_kg' => $cooperative->default_bag_weight_kg,
+                    'primary_crops' => $cooperative->primary_crops,
+                ],
+                'ledger' => $memberLedger,
+                'bag_totals' => array_map(
+                    fn ($crop, $bags) => ['crop' => $crop, 'bags' => round((float) $bags, 3)],
+                    array_keys($bagTotals),
+                    array_values($bagTotals)
+                ),
+                'opportunities' => array_slice($opportunities, 0, 5),
+                'progress' => [
+                    'harvest_collection' => 'in_progress',
+                    'transport' => 'pending',
+                    'market_sale' => 'pending',
+                    'farmer_payment' => 'pending',
+                ],
+            ],
+        ]);
+    }
+
+    public function submitBagContribution(Request $request, Cooperative $cooperative)
+    {
+        $this->requireActiveMember($request, $cooperative);
+        $validated = $request->validate([
+            'product' => 'required|string|max:120',
+            'bags' => 'required|integer|min:1|max:100000',
+            'bag_weight_kg' => 'required|numeric|min:0.001|max:1000',
+            'harvest_date' => 'required|date',
+            'quality' => 'nullable|string|max:60',
+            'notes' => 'nullable|string|max:3000',
+        ]);
+
+        $contribution = DB::transaction(function () use ($request, $cooperative, $validated) {
+            $contribution = HarvestContribution::create([
+                'cooperative_id' => $cooperative->id,
+                'farmer_id' => $request->user()->id,
+                'product' => $validated['product'],
+                'quantity' => $validated['bags'],
+                'unit' => 'bag',
+                'bag_weight_kg' => $validated['bag_weight_kg'],
+                'quality' => $validated['quality'] ?? null,
+                'harvest_date' => $validated['harvest_date'],
+                'notes' => $validated['notes'] ?? null,
+                'status' => 'submitted',
+            ]);
+            DB::table('harvest_contribution_audits')->insert([
+                'contribution_id' => $contribution->id,
+                'actor_id' => $request->user()->id,
+                'from_status' => null,
+                'to_status' => 'submitted',
+                'quantity_before' => null,
+                'quantity_after' => $validated['bags'],
+                'verified_quantity_before' => null,
+                'verified_quantity_after' => null,
+                'notes' => 'Mchango wa gunia limewasilishwa.',
+                'created_at' => now(),
+            ]);
+            return $contribution;
+        });
+
+        return response()->json(['success' => true, 'data' => $contribution], 201);
+    }
+
+    public function buyerTransactions(Request $request)
+    {
+        $profile = BuyerProfile::where('user_id', $request->user()->id)->first();
+        if (!$profile) {
+            return response()->json(['success' => true, 'data' => []]);
+        }
+        $transactions = MarketplaceTransaction::where('buyer_profile_id', $profile->id)
+            ->latest()
+            ->get();
+        return response()->json(['success' => true, 'data' => $transactions]);
+    }
+
+    public function cooperativeTransactions(Request $request, Cooperative $cooperative)
+    {
+        $this->requireOfficial($request, $cooperative);
+        $transactions = MarketplaceTransaction::where('cooperative_id', $cooperative->id)
+            ->latest()
+            ->get();
+        return response()->json(['success' => true, 'data' => $transactions]);
+    }
+
+    public function transactionDetails(Request $request, MarketplaceTransaction $transaction)
+    {
+        $profile = BuyerProfile::whereKey($transaction->buyer_profile_id)->first();
+        $cooperative = Cooperative::whereKey($transaction->cooperative_id)->firstOrFail();
+        $isBuyer = $profile && (int) $profile->user_id === (int) $request->user()->id;
+        if (!$isBuyer) {
+            $this->requireOfficial($request, $cooperative);
+        }
+        $payments = DB::table('payment_records')
+            ->where('transaction_id', $transaction->id)
+            ->latest('created_at')
+            ->get();
+        $payouts = DB::table('farmer_payouts')
+            ->where('transaction_id', $transaction->id)
+            ->get();
+        $logistics = DB::table('logistics_assignments')
+            ->where('transaction_id', $transaction->id)
+            ->latest('created_at')
+            ->get();
+        return response()->json([
+            'success' => true,
+            'data' => [
+                'transaction' => $transaction,
+                'payments' => $payments,
+                'payouts' => $payouts,
+                'logistics' => $logistics,
+            ],
+        ]);
+    }
+
+    public function marketAssistant(Request $request, GeminiService $gemini)
+    {
+        $validated = $request->validate([
+            'question' => 'required|string|max:2000',
+            'product' => 'nullable|string|max:120',
+        ]);
+        $product = trim((string) ($validated['product'] ?? ''));
+        $inventoryQuery = CooperativeInventory::query()
+            ->where('available_quantity', '>', 0);
+        $priceQuery = MarketPrice::query();
+        if ($product !== '') {
+            $inventoryQuery->where('product', 'ilike', "%{$product}%");
+            $priceQuery->where('crop', 'ilike', "%{$product}%");
+        }
+        $inventories = $inventoryQuery->limit(20)->get([
+            'cooperative_id', 'product', 'variety', 'unit', 'quality',
+            'verified_quantity', 'available_quantity',
+        ]);
+        $prices = $priceQuery->orderByDesc('price_date')->limit(30)->get([
+            'region', 'market', 'district', 'crop', 'price_per_kg',
+            'currency', 'price_date', 'source',
+        ]);
+
+        $payload = [
+            'question' => $validated['question'],
+            'verified_facts' => [
+                'inventories' => $inventories->map(fn ($row) => [
+                    'cooperative_id' => $row->cooperative_id,
+                    'product' => $row->product,
+                    'variety' => $row->variety,
+                    'unit' => $row->unit,
+                    'quality' => $row->quality,
+                    'verified_quantity' => (float) $row->verified_quantity,
+                    'available_quantity' => (float) $row->available_quantity,
+                    'classification' => 'verified_platform_inventory',
+                ])->all(),
+                'market_prices' => $prices->map(fn ($row) => [
+                    'region' => $row->region,
+                    'market' => $row->market,
+                    'district' => $row->district,
+                    'crop' => $row->crop,
+                    'price_per_kg' => (float) $row->price_per_kg,
+                    'currency' => $row->currency,
+                    'price_date' => optional($row->price_date)->toDateString(),
+                    'source' => $row->source,
+                    'classification' => 'actual_external_market_observation',
+                ])->all(),
+            ],
+        ];
+        $prompt = implode("\n", [
+            'Jibu kwa Kiswahili fasaha.',
+            'Tumia data iliyothibitishwa hapa chini pekee.',
+            'Usihesabu fedha, usivumbue bei au usidai muamala umehakikiwa.',
+            'Tofautisha wazi: ukweli uliohakikiwa, taarifa ya kihistoria, makadirio, na mapendekezo.',
+            'Ikiwa data haitoshi, sema hivyo badala ya kubuni jibu.',
+            json_encode($payload, JSON_UNESCAPED_UNICODE),
+        ]);
+        try {
+            $reply = $gemini->generate($prompt);
+            return response()->json(['success' => true, 'reply' => $reply, 'data_used' => $payload['verified_facts']]);
+        } catch (\Throwable $error) {
+            return response()->json([
+                'success' => false,
+                'message' => $error->getMessage(),
+                'data_used' => $payload['verified_facts'],
+            ], 503);
+        }
+    }
+
+    private function addVerifiedInventory(HarvestContribution $contribution, ?float $before, ?float $after, Request $request): void
+    {
+        $quantityKg = $this->quantityToKg((float) $after, $contribution->unit, $contribution->bag_weight_kg);
+        $beforeKg = $before === null
+            ? 0
+            : $this->quantityToKg((float) $before, $contribution->unit, $contribution->bag_weight_kg);
+        $difference = $quantityKg - $beforeKg;
+        $inventory = CooperativeInventory::firstOrNew([
+            'cooperative_id' => $contribution->cooperative_id,
+            'product' => $contribution->product,
+            'variety' => $contribution->variety,
+            'unit' => 'kg',
+            'quality' => $contribution->quality ?: 'unclassified',
+        ]);
+        if ($before === null) {
+            $inventory->contributed_quantity = (float) $inventory->contributed_quantity
+                + $this->quantityToKg((float) $contribution->quantity, $contribution->unit, $contribution->bag_weight_kg);
+        }
+        $inventory->verified_quantity = (float) $inventory->verified_quantity + $difference;
+        $inventory->available_quantity = (float) $inventory->available_quantity + $difference;
+        $inventory->save();
+
+        DB::table('inventory_ledgers')->insert([
+            'inventory_id' => $inventory->id,
+            'actor_id' => $request->user()->id,
+            'contribution_id' => $contribution->id,
+            'entry_type' => 'contribution_verification',
+            'quantity_change' => $difference,
+            'available_before' => (float) $inventory->available_quantity - $difference,
+            'available_after' => (float) $inventory->available_quantity,
+            'notes' => 'Mavuno yalithibitishwa.',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+    }
+
+    private function quantityToKg(float $quantity, string $unit, ?float $bagWeightKg = null): float
+    {
+        return match ($unit) {
+            'tonne' => $quantity * 1000,
+            'bag' => $quantity * (float) ($bagWeightKg ?: 100),
+            'crate', 'piece', 'kg' => $quantity,
+            default => $quantity,
+        };
+    }
+
+    private function requireActiveMember(Request $request, Cooperative $cooperative): void
+    {
+        if ($request->user()->isAdmin()) return;
+        $active = CooperativeMembership::where('cooperative_id', $cooperative->id)
+            ->where('user_id', $request->user()->id)
+            ->where('status', 'active')
+            ->exists();
+        if (!$active) abort(403, 'Lazima uwe mwanachama hai wa ushirika.');
+    }
+
+    private function requireOfficial(Request $request, Cooperative $cooperative): void
+    {
+        if ($request->user()->isAdmin()) return;
+        $official = $cooperative->officials()
+            ->where('user_id', $request->user()->id)
+            ->where('status', 'active')
+            ->exists();
+        if (!$official && (int) $cooperative->submitted_by !== (int) $request->user()->id) {
+            abort(403, 'Lazima uwe afisa aliyekubaliwa wa ushirika.');
+        }
+    }
+
+    private function isOfficial(Request $request, Cooperative $cooperative): bool
+    {
+        return $request->user()->isAdmin()
+            || (int) $cooperative->submitted_by === (int) $request->user()->id
+            || $cooperative->officials()
+                ->where('user_id', $request->user()->id)
+                ->where('status', 'active')
+                ->exists();
+    }
+}

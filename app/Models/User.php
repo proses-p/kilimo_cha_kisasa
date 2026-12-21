@@ -65,4 +65,9 @@ class User extends Authenticatable
     {
         return $this->is_active;
     }
+
+    public function cooperativeMemberships()
+    {
+        return $this->hasMany(CooperativeMembership::class, 'user_id');
+    }
 }

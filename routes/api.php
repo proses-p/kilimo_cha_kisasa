@@ -10,6 +10,8 @@ use App\Http\Controllers\Api\Admin\UserController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\CropActivityController;
 use App\Http\Controllers\Api\CropController;
+use App\Http\Controllers\Api\CooperativeController;
+use App\Http\Controllers\Api\CooperativeMarketplaceController;
 use App\Http\Controllers\Api\FarmController;
 use App\Http\Controllers\Api\HarvestMarketplaceController;
 use App\Http\Controllers\Api\KijiweController;
@@ -42,6 +44,10 @@ Route::get('/market-prices', [MarketPriceController::class, 'index']);
 Route::post('/market-prices/sync', [MarketPriceSyncController::class, 'sync'])
     ->withoutMiddleware(\Illuminate\Routing\Middleware\ThrottleRequests::class);
 Route::get('/kijiwe/posts', [KijiweController::class, 'index']);
+Route::get('/cooperatives', [CooperativeController::class, 'index']);
+Route::get('/cooperatives/{cooperative}', [CooperativeController::class, 'show']);
+Route::get('/cooperative-market/stats', [CooperativeMarketplaceController::class, 'publicStats']);
+Route::get('/cooperative-market/listings', [CooperativeMarketplaceController::class, 'listings']);
 
 // protected routes with tokens
 Route::middleware('auth:sanctum')->group(function() {
@@ -62,6 +68,41 @@ Route::middleware('auth:sanctum')->group(function() {
     Route::get('/harvest-orders/mine', [HarvestMarketplaceController::class, 'outgoingOrders']);
     Route::patch('/harvest-orders/{order}/decision', [HarvestMarketplaceController::class, 'decideOrder']);
 
+    Route::get('/cooperatives/mine/list', [CooperativeController::class, 'mine']);
+    Route::post('/cooperatives/{cooperative}/membership', [CooperativeController::class, 'requestMembership']);
+    Route::patch('/cooperatives/{cooperative}/memberships/{membership}/decision', [CooperativeController::class, 'membershipDecision']);
+    Route::patch('/cooperative-memberships/{membership}/leave', [CooperativeController::class, 'leaveMembership']);
+    Route::get('/cooperatives/{cooperative}/members', [CooperativeController::class, 'members']);
+    Route::post('/cooperatives/{cooperative}/officials', [CooperativeController::class, 'appointOfficial']);
+    Route::post('/cooperatives/{cooperative}/rules', [CooperativeController::class, 'storeRule']);
+    Route::post('/cooperatives/{cooperative}/documents', [CooperativeController::class, 'storeDocument']);
+    Route::get('/cooperative-documents/{document}/download', [CooperativeController::class, 'downloadDocument']);
+
+    Route::get('/buyer/profile', [CooperativeMarketplaceController::class, 'buyerProfile']);
+    Route::post('/buyer/profile', [CooperativeMarketplaceController::class, 'registerBuyer']);
+    Route::post('/buyer/documents', [CooperativeMarketplaceController::class, 'buyerDocument']);
+    Route::post('/cooperatives/{cooperative}/contributions', [CooperativeMarketplaceController::class, 'contribute']);
+    Route::post('/cooperatives/{cooperative}/soko/workspace/bags', [CooperativeMarketplaceController::class, 'submitBagContribution']);
+    Route::get('/cooperatives/{cooperative}/soko/workspace', [CooperativeMarketplaceController::class, 'workspace']);
+    Route::get('/cooperatives/{cooperative}/contributions', [CooperativeMarketplaceController::class, 'contributions']);
+    Route::patch('/harvest-contributions/{contribution}/verification', [CooperativeMarketplaceController::class, 'verifyContribution']);
+    Route::get('/cooperatives/{cooperative}/inventory', [CooperativeMarketplaceController::class, 'inventory']);
+    Route::post('/cooperatives/{cooperative}/marketplace-listings', [CooperativeMarketplaceController::class, 'createListing']);
+    Route::post('/cooperative-market/purchase-requests', [CooperativeMarketplaceController::class, 'createPurchaseRequest']);
+    Route::get('/cooperative-market/purchase-requests/mine', [CooperativeMarketplaceController::class, 'purchaseRequests']);
+    Route::get('/cooperatives/{cooperative}/purchase-requests', [CooperativeMarketplaceController::class, 'cooperativeRequests']);
+    Route::patch('/purchase-requests/{purchase}/negotiate', [CooperativeMarketplaceController::class, 'negotiatePurchase']);
+    Route::post('/purchase-requests/{purchase}/confirm', [CooperativeMarketplaceController::class, 'confirmPurchase']);
+    Route::patch('/marketplace-transactions/{transaction}/status', [CooperativeMarketplaceController::class, 'transactionStatus']);
+    Route::post('/marketplace-transactions/{transaction}/logistics', [CooperativeMarketplaceController::class, 'createLogistics']);
+    Route::post('/logistics/{assignmentId}/confirm-delivery', [CooperativeMarketplaceController::class, 'confirmDelivery']);
+    Route::post('/marketplace-transactions/{transaction}/payments', [CooperativeMarketplaceController::class, 'recordPayment']);
+    Route::post('/marketplace-transactions/{transaction}/payouts/calculate', [CooperativeMarketplaceController::class, 'calculatePayouts']);
+    Route::post('/cooperative-market/assistant', [CooperativeMarketplaceController::class, 'marketAssistant']);
+    Route::get('/cooperative-market/transactions/mine', [CooperativeMarketplaceController::class, 'buyerTransactions']);
+    Route::get('/cooperatives/{cooperative}/transactions', [CooperativeMarketplaceController::class, 'cooperativeTransactions']);
+    Route::get('/marketplace-transactions/{transaction}', [CooperativeMarketplaceController::class, 'transactionDetails']);
+
     // farms crud
     Route::apiResource('farms', FarmController::class);
 
@@ -79,6 +120,13 @@ Route::middleware('auth:sanctum')->group(function() {
     // Admin routes - protected by auth and admin middleware
     Route::prefix('admin')->middleware('admin')->group(function () {
         Route::get('/dashboard/stats', [DashboardController::class, 'stats']);
+        Route::get('/cooperatives', [CooperativeController::class, 'adminIndex']);
+        Route::post('/cooperatives', [CooperativeController::class, 'store']);
+        Route::match(['post', 'put', 'patch'], '/cooperatives/{cooperative}', [CooperativeController::class, 'update']);
+        Route::delete('/cooperatives/{cooperative}', [CooperativeController::class, 'destroy']);
+        Route::patch('/cooperatives/{cooperative}/verification', [CooperativeController::class, 'verificationDecision']);
+        Route::get('/buyers', [CooperativeMarketplaceController::class, 'adminBuyers']);
+        Route::patch('/buyers/{profile}/verification', [CooperativeMarketplaceController::class, 'verifyBuyer']);
 
         // users management
         Route::apiResource('users', UserController::class)->only(['index','store','show','update','destroy']);
