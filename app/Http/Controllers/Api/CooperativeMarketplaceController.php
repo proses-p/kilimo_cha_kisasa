@@ -12,6 +12,7 @@ use App\Models\CooperativeMembership;
 use App\Models\HarvestContribution;
 use App\Models\MarketplaceTransaction;
 use App\Services\GeminiService;
+use App\Services\CooperativeProfitEngine;
 use App\Models\MarketPrice;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -154,6 +155,9 @@ class CooperativeMarketplaceController extends Controller
             'notes' => 'Mavuno yaliwasilishwa.',
             'created_at' => now(),
         ]);
+
+        app(CooperativeProfitEngine::class)->analyze($cooperative, $contribution->product);
+        $contribution->refresh();
 
         return response()->json(['success' => true, 'data' => $contribution], 201);
     }
@@ -779,17 +783,17 @@ class CooperativeMarketplaceController extends Controller
         $contributions = HarvestContribution::query()
             ->where('cooperative_id', $cooperative->id)
             ->whereIn('status', ['submitted', 'pending_verification', 'verified', 'corrected'])
-            ->with('farmer:id,name,phone')
+            ->with('farmer:id,name')
             ->latest('harvest_date')
             ->latest()
             ->get();
 
         $bagTotals = [];
-        $memberTotals = [];
+        $weightTotals = [];
         foreach ($contributions as $contribution) {
             $bagWeight = (float) ($contribution->bag_weight_kg
                 ?: $cooperative->default_bag_weight_kg
-                ?: 0);
+                ?: 100);
             $quantity = (float) ($contribution->verified_quantity ?? $contribution->quantity);
             $bags = match ($contribution->unit) {
                 'bag' => $quantity,
@@ -798,99 +802,101 @@ class CooperativeMarketplaceController extends Controller
                 default => 0,
             };
             $bagTotals[$contribution->product] = ($bagTotals[$contribution->product] ?? 0) + $bags;
-            $memberTotals[$contribution->farmer_id][$contribution->product] =
-                ($memberTotals[$contribution->farmer_id][$contribution->product] ?? 0) + $bags;
+            $weightTotals[$contribution->product] =
+                ($weightTotals[$contribution->product] ?? 0) + ($bags * $bagWeight);
         }
 
+        $validated = $request->validate([
+            'crop' => 'nullable|string|max:120',
+        ]);
+        $profitEngine = app(CooperativeProfitEngine::class);
         $opportunities = [];
-        $weightedBagWeight = (float) ($cooperative->default_bag_weight_kg ?: 100);
-        $bagContributionWeights = $contributions
-            ->whereNotNull('bag_weight_kg')
-            ->pluck('bag_weight_kg')
-            ->map(fn ($value) => (float) $value);
-        if ($bagContributionWeights->isNotEmpty()) {
-            $weightedBagWeight = $bagContributionWeights->average();
+        $configuredCrops = is_array($cooperative->primary_crops)
+            ? $cooperative->primary_crops
+            : [];
+        $availableCrops = MarketPrice::query()
+            ->where('price_per_kg', '>', 0)
+            ->distinct()
+            ->orderBy('crop')
+            ->pluck('crop')
+            ->all();
+        $selectedCrop = trim((string) ($validated['crop'] ?? ''));
+        if ($selectedCrop === '') {
+            $selectedCrop = trim((string) ($configuredCrops[0] ?? 'Mahindi')) ?: 'Mahindi';
+        }
+        $analysisCrops = [];
+        foreach (array_merge(
+            [$selectedCrop],
+            array_keys($bagTotals)
+        ) as $product) {
+            $product = trim((string) $product);
+            if ($product === '') {
+                continue;
+            }
+            $cropKey = $profitEngine->cropKey($product);
+            $analysisCrops[$cropKey] ??= $product;
         }
 
-        foreach ($bagTotals as $product => $totalBags) {
-            $normalized = strtolower(trim((string) $product));
-            $marketRows = MarketPrice::query()
-                ->whereRaw('lower(crop) LIKE ?', ['%'.$normalized.'%'])
-                ->orderByDesc('price_date')
-                ->get();
-
-            $latestByRegion = [];
-            foreach ($marketRows as $row) {
-                $region = trim((string) $row->region);
-                if ($region === '' || isset($latestByRegion[$region])) continue;
-                $latestByRegion[$region] = $row;
-            }
-
-            foreach ($latestByRegion as $region => $row) {
-                $rate = DB::table('transport_rates')
-                    ->whereRaw('lower(origin_region) = ?', [strtolower($cooperative->region)])
-                    ->whereRaw('lower(destination_region) = ?', [strtolower($region)])
-                    ->orderByDesc('effective_at')
-                    ->first();
-
-                if (!$rate) continue;
-
-                $pricePerKg = (float) $row->price_per_kg;
-                $bagCount = (float) $totalBags;
-                $gross = round($bagCount * $weightedBagWeight * $pricePerKg, 2);
-                $transport = round($bagCount * (float) $rate->cost_per_bag, 2);
-                $fundPercent = (float) ($cooperative->development_fund_percent ?: 0);
-                $fundAmount = round($gross * $fundPercent / 100, 2);
-                $net = round($gross - $transport - $fundAmount, 2);
-                $payoutPerFarmer = [];
-                foreach ($memberTotals as $farmerId => $totals) {
-                    $farmerBags = (float) ($totals[$product] ?? 0);
-                    $share = $bagCount > 0 ? $farmerBags / $bagCount : 0;
-                    $payoutPerFarmer[$farmerId] = round($net * $share, 2);
-                }
-
-                $payoutDate = now()->addDays(
-                    (int) $rate->transit_days + (int) $rate->settlement_days
-                )->toDateString();
-
+        foreach ($analysisCrops as $product) {
+            $analysis = $profitEngine->analyze($cooperative, $product);
+            foreach ($analysis['markets'] as $market) {
                 $opportunities[] = [
+                    ...$market,
                     'crop' => $product,
-                    'region' => $region,
-                    'market' => $row->market,
-                    'source' => $row->source,
-                    'price_date' => optional($row->price_date)->toDateString(),
-                    'price_per_kg' => $pricePerKg,
-                    'bag_weight_kg' => round($weightedBagWeight, 3),
-                    'total_bags' => round($bagCount, 3),
-                    'gross_revenue' => $gross,
-                    'transport_cost' => $transport,
-                    'development_fund_percent' => $fundPercent,
-                    'development_fund_amount' => $fundAmount,
-                    'net_profit' => $net,
-                    'payout_per_farmer' => $payoutPerFarmer,
-                    'estimated_payout_date' => $payoutDate,
-                    'transit_days' => (int) $rate->transit_days,
-                    'settlement_days' => (int) $rate->settlement_days,
-                    'classification' => 'actual_market_price_with_documented_transport_rate',
+                    'bag_weight_kg' => $market['price_per_bag'] / max((float) $market['price_per_kg'], 0.0001),
+                    'development_fund_amount' => $market['group_deductions'],
+                    'net_profit_per_bag' => $market['profit_per_bag'],
+                    'classification' => $market['transport_rate_available']
+                        ? 'actual_market_price_with_documented_transport_rate'
+                        : 'actual_market_price_transport_rate_unavailable',
                 ];
             }
         }
+        usort($opportunities, function ($left, $right) {
+            if ($left['profit_per_bag'] !== null && $right['profit_per_bag'] !== null) {
+                $profitComparison = $right['profit_per_bag'] <=> $left['profit_per_bag'];
+                if ($profitComparison !== 0) {
+                    return $profitComparison;
+                }
+            } elseif ($left['profit_per_bag'] !== null) {
+                return -1;
+            } elseif ($right['profit_per_bag'] !== null) {
+                return 1;
+            }
 
-        usort($opportunities, fn ($a, $b) => $b['net_profit'] <=> $a['net_profit']);
+            return $right['price_per_kg'] <=> $left['price_per_kg'];
+        });
 
-        $memberLedger = $contributions->map(fn ($contribution) => [
-            'id' => $contribution->id,
-            'farmer_name' => $contribution->farmer?->name,
-            'farmer_phone' => $contribution->farmer?->phone,
-            'crop' => $contribution->product,
-            'bags' => (float) $contribution->quantity,
-            'bag_weight_kg' => $contribution->bag_weight_kg
-                ? (float) $contribution->bag_weight_kg
-                : (float) ($cooperative->default_bag_weight_kg ?: 0),
-            'harvest_date' => optional($contribution->harvest_date)->toDateString(),
-            'status' => $contribution->status,
-            'payment_status' => 'in_progress',
-        ]);
+        $memberLedger = $contributions->map(function ($contribution) use ($cooperative, $request) {
+            $bagWeight = (float) ($contribution->bag_weight_kg
+                ?: $cooperative->default_bag_weight_kg
+                ?: 100);
+            $quantity = (float) ($contribution->verified_quantity ?? $contribution->quantity);
+            $bags = match ($contribution->unit) {
+                'bag' => $quantity,
+                'kg' => $bagWeight > 0 ? $quantity / $bagWeight : 0,
+                'tonne' => $bagWeight > 0 ? ($quantity * 1000) / $bagWeight : 0,
+                default => 0,
+            };
+
+            return [
+                'id' => $contribution->id,
+                'farmer_name' => $contribution->farmer?->name,
+                'is_current_user' => (int) $contribution->farmer_id === (int) $request->user()->id,
+                'crop' => $contribution->product,
+                'bags' => round($bags, 3),
+                'bag_weight_kg' => $bagWeight,
+                'weight_kg' => round($bags * $bagWeight, 3),
+                'status' => $contribution->status,
+                'recommended_market' => $contribution->recommended_market,
+                'estimated_profit_per_bag' => $contribution->estimated_profit_per_bag !== null
+                    ? (float) $contribution->estimated_profit_per_bag
+                    : null,
+                'estimated_total_payout' => $contribution->estimated_total_payout !== null
+                    ? (float) $contribution->estimated_total_payout
+                    : null,
+            ];
+        });
 
         return response()->json([
             'success' => true,
@@ -898,9 +904,11 @@ class CooperativeMarketplaceController extends Controller
                 'cooperative' => [
                     'id' => $cooperative->id,
                     'name' => $cooperative->name,
+                    'registration_number' => $cooperative->registration_number,
                     'region' => $cooperative->region,
                     'district' => $cooperative->district,
                     'village' => $cooperative->village,
+                    'verification_status' => $cooperative->verification_status,
                     'chairperson_name' => $cooperative->chairperson_name,
                     'chairperson_title' => $cooperative->chairperson_title,
                     'chairperson_signature_path' => $cooperative->chairperson_signature_path,
@@ -914,7 +922,15 @@ class CooperativeMarketplaceController extends Controller
                     array_keys($bagTotals),
                     array_values($bagTotals)
                 ),
-                'opportunities' => array_slice($opportunities, 0, 5),
+                'weight_totals' => array_map(
+                    fn ($crop, $weight) => ['crop' => $crop, 'weight_kg' => round((float) $weight, 3)],
+                    array_keys($weightTotals),
+                    array_values($weightTotals)
+                ),
+                'total_bags' => round(array_sum($bagTotals), 3),
+                'total_weight_kg' => round(array_sum($weightTotals), 3),
+                'available_crops' => $availableCrops,
+                'opportunities' => $opportunities,
                 'progress' => [
                     'harvest_collection' => 'in_progress',
                     'transport' => 'pending',
@@ -932,9 +948,6 @@ class CooperativeMarketplaceController extends Controller
             'product' => 'required|string|max:120',
             'bags' => 'required|integer|min:1|max:100000',
             'bag_weight_kg' => 'required|numeric|min:0.001|max:1000',
-            'harvest_date' => 'required|date',
-            'quality' => 'nullable|string|max:60',
-            'notes' => 'nullable|string|max:3000',
         ]);
 
         $contribution = DB::transaction(function () use ($request, $cooperative, $validated) {
@@ -945,9 +958,7 @@ class CooperativeMarketplaceController extends Controller
                 'quantity' => $validated['bags'],
                 'unit' => 'bag',
                 'bag_weight_kg' => $validated['bag_weight_kg'],
-                'quality' => $validated['quality'] ?? null,
-                'harvest_date' => $validated['harvest_date'],
-                'notes' => $validated['notes'] ?? null,
+                'harvest_date' => now()->toDateString(),
                 'status' => 'submitted',
             ]);
             DB::table('harvest_contribution_audits')->insert([
@@ -959,13 +970,61 @@ class CooperativeMarketplaceController extends Controller
                 'quantity_after' => $validated['bags'],
                 'verified_quantity_before' => null,
                 'verified_quantity_after' => null,
-                'notes' => 'Mchango wa gunia limewasilishwa.',
+                'notes' => 'Mchango wa magunia umewasilishwa.',
                 'created_at' => now(),
             ]);
             return $contribution;
         });
 
-        return response()->json(['success' => true, 'data' => $contribution], 201);
+        $analysis = app(CooperativeProfitEngine::class)->analyze($cooperative, $contribution->product);
+        $contribution->refresh();
+
+        $ledger = HarvestContribution::query()
+            ->where('cooperative_id', $cooperative->id)
+            ->whereIn('status', ['submitted', 'pending_verification', 'verified', 'corrected'])
+            ->with('farmer:id,name')
+            ->latest('harvest_date')
+            ->latest()
+            ->get()
+            ->map(function ($row) use ($cooperative, $request) {
+                $bagWeight = (float) ($row->bag_weight_kg
+                    ?: $cooperative->default_bag_weight_kg
+                    ?: 100);
+                $quantity = (float) ($row->verified_quantity ?? $row->quantity);
+                $bags = match ($row->unit) {
+                    'bag' => $quantity,
+                    'kg' => $bagWeight > 0 ? $quantity / $bagWeight : 0,
+                    'tonne' => $bagWeight > 0 ? ($quantity * 1000) / $bagWeight : 0,
+                    default => 0,
+                };
+
+                return [
+                    'id' => $row->id,
+                    'farmer_name' => $row->farmer?->name,
+                    'is_current_user' => (int) $row->farmer_id === (int) $request->user()->id,
+                    'crop' => $row->product,
+                    'bags' => $bags,
+                    'bag_weight_kg' => $bagWeight,
+                    'weight_kg' => round($bags * $bagWeight, 3),
+                    'status' => $row->status,
+                    'recommended_market' => $row->recommended_market,
+                    'estimated_profit_per_bag' => $row->estimated_profit_per_bag !== null
+                        ? (float) $row->estimated_profit_per_bag
+                        : null,
+                    'estimated_total_payout' => $row->estimated_total_payout !== null
+                        ? (float) $row->estimated_total_payout
+                        : null,
+                ];
+            });
+
+        return response()->json([
+            'success' => true,
+            'data' => [
+                'contribution' => $contribution,
+                'ledger' => $ledger,
+                'market_analysis' => $analysis,
+            ],
+        ], 201);
     }
 
     public function buyerTransactions(Request $request)

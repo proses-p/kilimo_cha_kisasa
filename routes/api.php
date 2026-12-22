@@ -47,7 +47,9 @@ Route::get('/kijiwe/posts', [KijiweController::class, 'index']);
 Route::get('/cooperatives', [CooperativeController::class, 'index']);
 Route::get('/cooperatives/{cooperative}', [CooperativeController::class, 'show']);
 Route::get('/cooperative-market/stats', [CooperativeMarketplaceController::class, 'publicStats']);
+Route::get('/public/hero-weather', [WeatherController::class, 'publicHero']);
 Route::get('/cooperative-market/listings', [CooperativeMarketplaceController::class, 'listings']);
+Route::post('/public/market-advisor', [CooperativeMarketplaceController::class, 'marketAssistant']);
 
 // protected routes with tokens
 Route::middleware('auth:sanctum')->group(function() {
