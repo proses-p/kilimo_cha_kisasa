@@ -17,6 +17,9 @@ class HarvestContribution extends Model
         'harvest_location', 'photo_path', 'notes', 'status', 'verified_by',
         'verified_at', 'verification_notes',
         'recommended_market', 'estimated_profit_per_bag', 'estimated_total_payout',
+        'is_verified_at_center', 'verified_weight_kg', 'actual_selling_price_per_kg',
+        'actual_transport_cost', 'actual_deductions', 'actual_net_profit',
+        'settlement_status', 'collection_batch_id',
     ];
 
     protected $casts = [
@@ -27,6 +30,12 @@ class HarvestContribution extends Model
         'verified_at' => 'datetime',
         'estimated_profit_per_bag' => 'decimal:2',
         'estimated_total_payout' => 'decimal:2',
+        'is_verified_at_center' => 'boolean',
+        'verified_weight_kg' => 'decimal:2',
+        'actual_selling_price_per_kg' => 'decimal:2',
+        'actual_transport_cost' => 'decimal:2',
+        'actual_deductions' => 'decimal:2',
+        'actual_net_profit' => 'decimal:2',
     ];
 
     public function cooperative(): BelongsTo
@@ -42,5 +51,10 @@ class HarvestContribution extends Model
     public function audits(): HasMany
     {
         return $this->hasMany(HarvestContributionAudit::class, 'contribution_id');
+    }
+
+    public function collectionBatch(): BelongsTo
+    {
+        return $this->belongsTo(CollectionBatch::class);
     }
 }

@@ -3,7 +3,6 @@
 namespace App\Console\Commands;
 
 use App\Models\Cooperative;
-use App\Models\CooperativeRuleVersion;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -17,15 +16,6 @@ class SyncTfcCooperatives extends Command
     protected $description = 'Synchronize agricultural cooperative listings from the TFC member directory.';
 
     private const DIRECTORY_URL = 'https://ushirika.co.tz/member-directory';
-
-    private const DEFAULT_RULES = <<<'RULES'
-Sheria za msingi za uanachama (muhtasari wa mfumo; si katiba rasmi ya ushirika):
-1. Mwanachama atatoa taarifa sahihi kuhusu mazao na mavuno yake.
-2. Kila mwanachama atafuata taratibu za ubora, upimaji na ukusanyaji zilizokubaliwa na kikundi.
-3. Taarifa za mavuno, mauzo na makato zitatunzwa kwa uwazi na kurekebishwa kupitia utaratibu wa kikundi.
-4. Mwanachama hatawasilisha taarifa za mavuno au uzito zisizo sahihi.
-5. Mwanachama ataheshimu maamuzi halali ya kikundi na anaweza kujiondoa baada ya kutimiza wajibu wake uliopo.
-RULES;
 
     public function handle(): int
     {
@@ -85,27 +75,16 @@ RULES;
                                 'district' => 'Haijatajwa',
                                 'village' => 'Haijatajwa',
                                 'primary_crops' => $record['activities'],
-                                'proposed_membership_rules' => self::DEFAULT_RULES,
-                                'verification_status' => 'verified',
-                                'verification_notes' => 'Imelinganishwa na orodha ya umma ya TFC; si uthibitisho wa saini au ukaguzi wa ndani.',
+                                'proposed_membership_rules' => null,
+                                'verification_status' => 'pending_verification',
+                                'verification_notes' => 'Imetambuliwa kwenye orodha ya umma ya TFC; inahitaji ukaguzi wa ndani kabla ya kuthibitishwa.',
                             ];
                         }
 
-                        $cooperative = Cooperative::updateOrCreate(
+                        Cooperative::updateOrCreate(
                             ['registration_number' => $record['registration_number']],
                             $attributes
                         );
-
-                        if (! $cooperative->ruleVersions()->exists()) {
-                            CooperativeRuleVersion::create([
-                                'cooperative_id' => $cooperative->id,
-                                'created_by' => null,
-                                'version' => 1,
-                                'title' => 'Sheria za msingi za uanachama',
-                                'rules' => $cooperative->proposed_membership_rules ?: self::DEFAULT_RULES,
-                                'effective_at' => now(),
-                            ]);
-                        }
                     });
 
                     $imported++;

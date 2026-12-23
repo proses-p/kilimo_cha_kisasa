@@ -78,7 +78,7 @@ class AuthController extends Controller
             'data' => [
                 'user' => $user,
                 'token' => $token,
-                'role' => strtolower($user->role ?? 'user'),
+                'role' => $user->role ?? 'user',
             ]
         ]);
     }

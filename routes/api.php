@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\AIController;
 use App\Http\Controllers\Api\Admin\AnnouncementController;
+use App\Http\Controllers\Api\Admin\AdminControlCenterController;
 //use App\Http\Controllers\Api\Admin\CropController; as AdminCropController;
 use App\Http\Controllers\Api\Admin\DashboardController;
 //use App\Http\Controllers\Api\Admin\FarmController; // as AdminFarmController;
@@ -12,6 +13,7 @@ use App\Http\Controllers\Api\CropActivityController;
 use App\Http\Controllers\Api\CropController;
 use App\Http\Controllers\Api\CooperativeController;
 use App\Http\Controllers\Api\CooperativeMarketplaceController;
+use App\Http\Controllers\Api\CollectorWorkspaceController;
 use App\Http\Controllers\Api\FarmController;
 use App\Http\Controllers\Api\HarvestMarketplaceController;
 use App\Http\Controllers\Api\KijiweController;
@@ -41,9 +43,13 @@ use Illuminate\Support\Facades\Route;
 Route::post('/register', [AuthController::class, 'register']);
 Route::post('/login', [AuthController::class, 'login']);
 Route::get('/market-prices', [MarketPriceController::class, 'index']);
+Route::get('/market-prices/history', [MarketPriceController::class, 'history']);
 Route::post('/market-prices/sync', [MarketPriceSyncController::class, 'sync'])
     ->withoutMiddleware(\Illuminate\Routing\Middleware\ThrottleRequests::class);
 Route::get('/kijiwe/posts', [KijiweController::class, 'index']);
+Route::get('/kijiwe/communities', [KijiweController::class, 'communities']);
+Route::get('/kijiwe/communities/{communityId}/posts', [KijiweController::class, 'communityPosts'])->whereNumber('communityId');
+Route::get('/kijiwe/experts', [KijiweController::class, 'experts']);
 Route::get('/cooperatives', [CooperativeController::class, 'index']);
 Route::get('/cooperatives/{cooperative}', [CooperativeController::class, 'show']);
 Route::get('/cooperative-market/stats', [CooperativeMarketplaceController::class, 'publicStats']);
@@ -55,6 +61,7 @@ Route::post('/public/market-advisor', [CooperativeMarketplaceController::class, 
 Route::middleware('auth:sanctum')->group(function() {
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::get('/me', [AuthController::class, 'me']);
+    Route::post('/kijiwe/communities/{communityId}/join', [KijiweController::class, 'joinCommunity'])->whereNumber('communityId');
     Route::get('/kijiwe/premium/posts', [KijiweController::class, 'premiumIndex']);
     Route::post('/kijiwe/posts', [KijiweController::class, 'storePost']);
     Route::post('/kijiwe/posts/{postId}/replies', [KijiweController::class, 'storeReply']);
@@ -105,6 +112,14 @@ Route::middleware('auth:sanctum')->group(function() {
     Route::get('/cooperatives/{cooperative}/transactions', [CooperativeMarketplaceController::class, 'cooperativeTransactions']);
     Route::get('/marketplace-transactions/{transaction}', [CooperativeMarketplaceController::class, 'transactionDetails']);
 
+    Route::prefix('collector')->middleware('collector')->group(function () {
+        Route::get('/workspace', [CollectorWorkspaceController::class, 'workspace']);
+        Route::patch('/contributions/{contribution}/intake', [CollectorWorkspaceController::class, 'verifyIntake']);
+        Route::post('/direct-intakes', [CollectorWorkspaceController::class, 'storeDirectIntake']);
+        Route::post('/settlements', [CollectorWorkspaceController::class, 'settle']);
+        Route::post('/batches/{batch}/disburse', [CollectorWorkspaceController::class, 'markDisbursed']);
+    });
+
     // farms crud
     Route::apiResource('farms', FarmController::class);
 
@@ -121,6 +136,32 @@ Route::middleware('auth:sanctum')->group(function() {
 
     // Admin routes - protected by auth and admin middleware
     Route::prefix('admin')->middleware('admin')->group(function () {
+        Route::get('/control-center/overview', [AdminControlCenterController::class, 'overview']);
+        Route::get('/control-center/users', [AdminControlCenterController::class, 'users']);
+        Route::get('/control-center/verified-cooperatives', [AdminControlCenterController::class, 'verifiedCooperatives']);
+        Route::patch('/control-center/users/{user}/role', [AdminControlCenterController::class, 'assignRole']);
+        Route::patch('/control-center/users/{user}/status', [AdminControlCenterController::class, 'setUserStatus']);
+        Route::get('/control-center/communities', [AdminControlCenterController::class, 'communities']);
+        Route::post('/control-center/communities', [AdminControlCenterController::class, 'storeCommunity']);
+        Route::match(['put', 'patch'], '/control-center/communities/{communityId}', [AdminControlCenterController::class, 'updateCommunity'])->whereNumber('communityId');
+        Route::delete('/control-center/communities/{communityId}', [AdminControlCenterController::class, 'deleteCommunity'])->whereNumber('communityId');
+        Route::get('/control-center/moderation', [AdminControlCenterController::class, 'moderation']);
+        Route::delete('/control-center/discussions/{postId}', [AdminControlCenterController::class, 'deleteDiscussion'])->whereNumber('postId');
+        Route::delete('/control-center/comments/{replyId}', [AdminControlCenterController::class, 'deleteComment'])->whereNumber('replyId');
+        Route::get('/control-center/experts', [AdminControlCenterController::class, 'experts']);
+        Route::post('/control-center/experts', [AdminControlCenterController::class, 'saveExpert']);
+        Route::put('/control-center/experts/{userId}', [AdminControlCenterController::class, 'saveExpert'])->whereNumber('userId');
+        Route::delete('/control-center/experts/{user}', [AdminControlCenterController::class, 'removeExpert']);
+        Route::get('/control-center/prices', [AdminControlCenterController::class, 'prices']);
+        Route::post('/control-center/prices', [AdminControlCenterController::class, 'saveManualPrice']);
+        Route::put('/control-center/prices/{marketPrice}', [AdminControlCenterController::class, 'saveManualPrice']);
+        Route::get('/control-center/transport-rates', [AdminControlCenterController::class, 'transportRates']);
+        Route::post('/control-center/transport-rates', [AdminControlCenterController::class, 'storeTransportRate']);
+        Route::put('/control-center/transport-rates/{rateId}', [AdminControlCenterController::class, 'updateTransportRate'])->whereNumber('rateId');
+        Route::delete('/control-center/transport-rates/{rateId}', [AdminControlCenterController::class, 'deleteTransportRate'])->whereNumber('rateId');
+        Route::post('/control-center/sync-kcp', [AdminControlCenterController::class, 'syncKcpPrices']);
+        Route::post('/control-center/sync-tfc', [AdminControlCenterController::class, 'syncTfcCooperatives']);
+
         Route::get('/dashboard/stats', [DashboardController::class, 'stats']);
         Route::get('/cooperatives', [CooperativeController::class, 'adminIndex']);
         Route::post('/cooperatives', [CooperativeController::class, 'store']);

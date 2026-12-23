@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Cooperative;
 use App\Models\HarvestContribution;
+use App\Models\KcpCropPrice;
 use App\Models\MarketPrice;
 use Illuminate\Support\Facades\DB;
 
@@ -24,8 +25,10 @@ class CooperativeProfitEngine
         'alizeti' => 'sunflower',
         'mtama' => 'sorghum',
         'ulezi' => 'millet',
-        'millet-bulrush' => 'millet',
-        'millet-finger' => 'millet',
+        'uwele' => 'millet-bulrush',
+        'wimbi' => 'millet-finger',
+        'millet-bulrush' => 'millet-bulrush',
+        'millet-finger' => 'millet-finger',
         'karanga' => 'groundnut',
         'groundnuts' => 'groundnut',
         'peanut' => 'groundnut',
@@ -66,6 +69,10 @@ class CooperativeProfitEngine
         'mtama' => ['sorghum', 'mtama'],
         'sorghum' => ['sorghum', 'mtama'],
         'ulezi' => ['millet', 'millet-bulrush', 'millet-finger', 'ulezi'],
+        'uwele' => ['millet-bulrush', 'uwele', 'bulrush millet'],
+        'wimbi' => ['millet-finger', 'wimbi', 'finger millet'],
+        'millet-bulrush' => ['millet-bulrush', 'uwele', 'bulrush millet'],
+        'millet-finger' => ['millet-finger', 'wimbi', 'finger millet'],
         'millet' => ['millet', 'millet-bulrush', 'millet-finger', 'ulezi'],
         'millet-bulrush' => ['millet', 'millet-bulrush', 'millet-finger', 'ulezi'],
         'millet-finger' => ['millet', 'millet-bulrush', 'millet-finger', 'ulezi'],
@@ -119,25 +126,83 @@ class CooperativeProfitEngine
                     $query->orWhereRaw('lower(crop) LIKE ?', ['%'.mb_strtolower($term).'%']);
                 }
             })
-            ->where('price_per_kg', '>', 0);
+            ->where('price_type', 'wholesale')
+            ->whereNotNull('wholesale_price')
+            ->where('wholesale_price', '>', 0);
         if (in_array($cropKey, ['maize', 'wheat'], true)) {
             $marketQuery->whereRaw('lower(crop) NOT LIKE ?', ['%flour%']);
         }
         if ($cropKey === 'beans') {
             $marketQuery->whereRaw('lower(crop) NOT LIKE ?', ['%soybean%']);
         }
-        $marketRows = $marketQuery
-            ->orderByDesc('price_date')
-            ->orderByDesc('price_per_kg')
-            ->get();
-
         $latestByRegion = [];
-        foreach ($marketRows as $row) {
+        $latestKcpPrices = DB::table('kcp_crop_prices')
+            ->select('crop_name', 'region')
+            ->selectRaw('MAX(recorded_at) as latest_recorded_at')
+            ->where('price_type', 'wholesale')
+            ->whereNotNull('wholesale_price')
+            ->where('wholesale_price', '>', 0)
+            ->whereIn('crop_name', $terms)
+            ->groupBy('crop_name', 'region');
+        $kcpRows = KcpCropPrice::query()
+            ->joinSub($latestKcpPrices, 'latest_kcp_prices', function ($join) {
+                $join->on('latest_kcp_prices.crop_name', '=', 'kcp_crop_prices.crop_name')
+                    ->on('latest_kcp_prices.region', '=', 'kcp_crop_prices.region')
+                    ->on('latest_kcp_prices.latest_recorded_at', '=', 'kcp_crop_prices.recorded_at');
+            })
+            ->select('kcp_crop_prices.*')
+            ->where('kcp_crop_prices.price_type', 'wholesale')
+            ->whereNotNull('kcp_crop_prices.wholesale_price')
+            ->where('kcp_crop_prices.wholesale_price', '>', 0)
+            ->whereIn('kcp_crop_prices.crop_name', $terms)
+            ->orderByDesc('kcp_crop_prices.recorded_at')
+            ->get();
+        foreach ($kcpRows as $row) {
             $region = trim((string) $row->region);
-            if ($region === '' || isset($latestByRegion[mb_strtolower($region)])) {
+            $regionKey = mb_strtolower($region);
+            if ($region === '' || isset($latestByRegion[$regionKey])) {
                 continue;
             }
-            $latestByRegion[mb_strtolower($region)] = [$region, $row];
+            $latestByRegion[$regionKey] = [
+                'region' => $region,
+                'price_per_kg' => (float) $row->wholesale_price,
+                'recorded_at' => optional($row->recorded_at)->toDateString(),
+                'market' => $region,
+                'source' => $row->source_name,
+                'weekly_change_percent' => $row->weekly_change_percent !== null
+                    ? (float) $row->weekly_change_percent
+                    : null,
+            ];
+        }
+
+        $marketRows = $marketQuery
+            ->orderByDesc('recorded_at')
+            ->orderByDesc('wholesale_price')
+            ->get();
+        foreach ($marketRows as $row) {
+            $region = trim((string) $row->region);
+            $regionKey = mb_strtolower($region);
+            $recordedAt = optional($row->recorded_at)->toDateString()
+                ?: optional($row->price_date)->toDateString();
+            if ($region === '') {
+                continue;
+            }
+
+            $current = $latestByRegion[$regionKey] ?? null;
+            if ($current !== null && ($current['recorded_at'] ?? '') >= $recordedAt) {
+                continue;
+            }
+
+            $latestByRegion[$regionKey] = [
+                'region' => $region,
+                'price_per_kg' => (float) $row->wholesale_price,
+                'recorded_at' => $recordedAt,
+                'market' => $row->market,
+                'source' => $row->source_name ?: $row->source,
+                'weekly_change_percent' => $row->weekly_change_percent !== null
+                    ? (float) $row->weekly_change_percent
+                    : null,
+            ];
         }
 
         $bagWeight = $this->weightedBagWeight($cooperative, $contributions);
@@ -156,9 +221,10 @@ class CooperativeProfitEngine
         }
 
         $markets = [];
-        foreach ($latestByRegion as [$region, $row]) {
+        foreach ($latestByRegion as $priceData) {
+            $region = $priceData['region'];
             $rate = $latestRateByDestination[mb_strtolower($region)] ?? null;
-            $pricePerKg = (float) $row->price_per_kg;
+            $pricePerKg = $priceData['price_per_kg'];
             $pricePerBag = round($bagWeight * $pricePerKg, 2);
             $gross = round($analysisBags * $pricePerBag, 2);
             $transport = $rate
@@ -177,9 +243,10 @@ class CooperativeProfitEngine
 
             $markets[] = [
                 'region' => $region,
-                'market' => $row->market,
+                'market' => $priceData['market'],
                 'price_per_bag' => $pricePerBag,
                 'price_per_kg' => $pricePerKg,
+                'weekly_change_percent' => $priceData['weekly_change_percent'],
                 'gross_revenue' => $gross,
                 'transport_cost' => $transport,
                 'transport_rate_available' => (bool) $rate,
@@ -191,11 +258,11 @@ class CooperativeProfitEngine
                 'total_bags' => round($totalBags, 3),
                 'analysis_bags' => round($analysisBags, 3),
                 'analysis_basis' => $totalBags > 0 ? 'group_volume' : 'one_bag_scenario',
-                'price_date' => optional($row->price_date)->toDateString(),
+                'price_date' => $priceData['recorded_at'],
                 'estimated_payout_date' => $settlementDays !== null
                     ? now()->addDays($settlementDays)->toDateString()
                     : null,
-                'source' => $row->source,
+                'source' => $priceData['source'],
             ];
         }
 

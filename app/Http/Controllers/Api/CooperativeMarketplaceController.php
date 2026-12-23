@@ -10,6 +10,7 @@ use App\Models\CooperativeInventory;
 use App\Models\CooperativeMarketplaceListing;
 use App\Models\CooperativeMembership;
 use App\Models\HarvestContribution;
+use App\Models\KcpCropPrice;
 use App\Models\MarketplaceTransaction;
 use App\Services\GeminiService;
 use App\Services\CooperativeProfitEngine;
@@ -783,7 +784,10 @@ class CooperativeMarketplaceController extends Controller
         $contributions = HarvestContribution::query()
             ->where('cooperative_id', $cooperative->id)
             ->whereIn('status', ['submitted', 'pending_verification', 'verified', 'corrected'])
-            ->with('farmer:id,name')
+            ->with([
+                'farmer:id,name',
+                'collectionBatch:id,destination_market,payout_date,status',
+            ])
             ->latest('harvest_date')
             ->latest()
             ->get();
@@ -803,7 +807,8 @@ class CooperativeMarketplaceController extends Controller
             };
             $bagTotals[$contribution->product] = ($bagTotals[$contribution->product] ?? 0) + $bags;
             $weightTotals[$contribution->product] =
-                ($weightTotals[$contribution->product] ?? 0) + ($bags * $bagWeight);
+                ($weightTotals[$contribution->product] ?? 0)
+                + (float) ($contribution->verified_weight_kg ?? ($bags * $bagWeight));
         }
 
         $validated = $request->validate([
@@ -819,6 +824,16 @@ class CooperativeMarketplaceController extends Controller
             ->distinct()
             ->orderBy('crop')
             ->pluck('crop')
+            ->merge(
+                KcpCropPrice::query()
+                    ->where('price_type', 'wholesale')
+                    ->whereNotNull('wholesale_price')
+                    ->distinct()
+                    ->orderBy('crop_name')
+                    ->pluck('crop_name')
+            )
+            ->unique()
+            ->values()
             ->all();
         $selectedCrop = trim((string) ($validated['crop'] ?? ''));
         if ($selectedCrop === '') {
@@ -886,7 +901,10 @@ class CooperativeMarketplaceController extends Controller
                 'crop' => $contribution->product,
                 'bags' => round($bags, 3),
                 'bag_weight_kg' => $bagWeight,
-                'weight_kg' => round($bags * $bagWeight, 3),
+                'weight_kg' => round(
+                    (float) ($contribution->verified_weight_kg ?? ($bags * $bagWeight)),
+                    3,
+                ),
                 'status' => $contribution->status,
                 'recommended_market' => $contribution->recommended_market,
                 'estimated_profit_per_bag' => $contribution->estimated_profit_per_bag !== null
@@ -895,6 +913,18 @@ class CooperativeMarketplaceController extends Controller
                 'estimated_total_payout' => $contribution->estimated_total_payout !== null
                     ? (float) $contribution->estimated_total_payout
                     : null,
+                'settlement_status' => $contribution->settlement_status,
+                'actual_net_profit' => $contribution->actual_net_profit !== null
+                    ? (float) $contribution->actual_net_profit
+                    : null,
+                'actual_net_profit_per_bag' => $contribution->actual_net_profit !== null && $bags > 0
+                    ? round((float) $contribution->actual_net_profit / $bags, 2)
+                    : null,
+                'actual_selling_price_per_kg' => $contribution->actual_selling_price_per_kg !== null
+                    ? (float) $contribution->actual_selling_price_per_kg
+                    : null,
+                'actual_market' => $contribution->collectionBatch?->destination_market,
+                'payout_date' => $contribution->collectionBatch?->payout_date?->toDateString(),
             ];
         });
 
@@ -982,7 +1012,10 @@ class CooperativeMarketplaceController extends Controller
         $ledger = HarvestContribution::query()
             ->where('cooperative_id', $cooperative->id)
             ->whereIn('status', ['submitted', 'pending_verification', 'verified', 'corrected'])
-            ->with('farmer:id,name')
+            ->with([
+                'farmer:id,name',
+                'collectionBatch:id,destination_market,payout_date,status',
+            ])
             ->latest('harvest_date')
             ->latest()
             ->get()
@@ -1005,7 +1038,10 @@ class CooperativeMarketplaceController extends Controller
                     'crop' => $row->product,
                     'bags' => $bags,
                     'bag_weight_kg' => $bagWeight,
-                    'weight_kg' => round($bags * $bagWeight, 3),
+                    'weight_kg' => round(
+                        (float) ($row->verified_weight_kg ?? ($bags * $bagWeight)),
+                        3,
+                    ),
                     'status' => $row->status,
                     'recommended_market' => $row->recommended_market,
                     'estimated_profit_per_bag' => $row->estimated_profit_per_bag !== null
@@ -1014,6 +1050,18 @@ class CooperativeMarketplaceController extends Controller
                     'estimated_total_payout' => $row->estimated_total_payout !== null
                         ? (float) $row->estimated_total_payout
                         : null,
+                    'settlement_status' => $row->settlement_status,
+                    'actual_net_profit' => $row->actual_net_profit !== null
+                        ? (float) $row->actual_net_profit
+                        : null,
+                    'actual_net_profit_per_bag' => $row->actual_net_profit !== null && $bags > 0
+                        ? round((float) $row->actual_net_profit / $bags, 2)
+                        : null,
+                    'actual_selling_price_per_kg' => $row->actual_selling_price_per_kg !== null
+                        ? (float) $row->actual_selling_price_per_kg
+                        : null,
+                    'actual_market' => $row->collectionBatch?->destination_market,
+                    'payout_date' => $row->collectionBatch?->payout_date?->toDateString(),
                 ];
             });
 
@@ -1085,21 +1133,141 @@ class CooperativeMarketplaceController extends Controller
             'product' => 'nullable|string|max:120',
         ]);
         $product = trim((string) ($validated['product'] ?? ''));
+        $productTerms = match (mb_strtolower($product)) {
+            'mahindi', 'maize', 'corn' => ['mahindi', 'maize', 'corn', 'maize-white'],
+            'mpunga', 'mchele', 'rice', 'paddy' => ['mpunga', 'mchele', 'rice', 'paddy'],
+            'maharage', 'beans', 'bean' => ['maharage', 'beans', 'bean', 'beans-dry', 'beans-green', 'beans-spotted'],
+            'mtama', 'sorghum' => ['mtama', 'sorghum'],
+            'uwele', 'millet-bulrush' => ['uwele', 'millet-bulrush', 'bulrush millet'],
+            'wimbi', 'millet-finger' => ['wimbi', 'millet-finger', 'finger millet'],
+            'viazi mviringo', 'potatoes-irish' => ['viazi mviringo', 'potatoes-irish', 'irish potatoes'],
+            default => [$product],
+        };
         $inventoryQuery = CooperativeInventory::query()
             ->where('available_quantity', '>', 0);
         $priceQuery = MarketPrice::query();
+        $priceQuery->selectSub(function ($query) {
+            $query->from('market_prices as previous_prices')
+                ->select('wholesale_price')
+                ->whereColumn('previous_prices.market_key', 'market_prices.market_key')
+                ->whereColumn('previous_prices.crop', 'market_prices.crop')
+                ->whereColumn('previous_prices.recorded_at', '<', 'market_prices.recorded_at')
+                ->where('previous_prices.price_type', 'wholesale')
+                ->whereNotNull('previous_prices.wholesale_price')
+                ->orderByDesc('previous_prices.recorded_at')
+                ->limit(1);
+        }, 'previous_wholesale_price');
         if ($product !== '') {
             $inventoryQuery->where('product', 'ilike', "%{$product}%");
-            $priceQuery->where('crop', 'ilike', "%{$product}%");
+            $priceQuery->where(function ($query) use ($productTerms) {
+                foreach ($productTerms as $term) {
+                    $query->orWhere('crop', 'ilike', "%{$term}%");
+                }
+            });
         }
         $inventories = $inventoryQuery->limit(20)->get([
             'cooperative_id', 'product', 'variety', 'unit', 'quality',
             'verified_quantity', 'available_quantity',
         ]);
-        $prices = $priceQuery->orderByDesc('price_date')->limit(30)->get([
-            'region', 'market', 'district', 'crop', 'price_per_kg',
-            'currency', 'price_date', 'source',
-        ]);
+        $prices = $priceQuery
+            ->where('price_type', 'wholesale')
+            ->whereNotNull('wholesale_price')
+            ->where('wholesale_price', '>', 0)
+            ->orderByDesc('recorded_at')
+            ->limit(30)
+            ->get([
+                'region', 'market', 'district', 'crop', 'wholesale_price',
+                'currency', 'recorded_at', 'source', 'source_name',
+                'weekly_change_percent', 'previous_wholesale_price',
+            ])
+            ->map(fn ($row) => [
+                'region' => $row->region,
+                'market' => $row->market,
+                'district' => $row->district,
+                'crop' => $row->crop,
+                'price_type' => 'wholesale',
+                'price_per_kg' => (float) $row->wholesale_price,
+                'currency' => $row->currency,
+                'recorded_at' => optional($row->recorded_at)->toDateString(),
+                'previous_price_per_kg' => $row->previous_wholesale_price !== null
+                    ? (float) $row->previous_wholesale_price
+                    : null,
+                'weekly_change_percent' => $row->previous_wholesale_price !== null
+                    && (float) $row->previous_wholesale_price > 0
+                    ? round((((float) $row->wholesale_price - (float) $row->previous_wholesale_price) / (float) $row->previous_wholesale_price) * 100, 2)
+                    : ($row->weekly_change_percent !== null ? (float) $row->weekly_change_percent : null),
+                'source' => $row->source_name ?: $row->source,
+                'classification' => 'wholesale_market_observation',
+            ]);
+        $latestKcpPrices = DB::table('kcp_crop_prices')
+            ->select('crop_name', 'region')
+            ->selectRaw('MAX(recorded_at) as latest_recorded_at')
+            ->where('price_type', 'wholesale')
+            ->whereNotNull('wholesale_price')
+            ->where('wholesale_price', '>', 0)
+            ->groupBy('crop_name', 'region');
+        $kcpPriceQuery = KcpCropPrice::query()
+            ->joinSub($latestKcpPrices, 'latest_kcp_prices', function ($join) {
+                $join->on('latest_kcp_prices.crop_name', '=', 'kcp_crop_prices.crop_name')
+                    ->on('latest_kcp_prices.region', '=', 'kcp_crop_prices.region')
+                    ->on('latest_kcp_prices.latest_recorded_at', '=', 'kcp_crop_prices.recorded_at');
+            })
+            ->select('kcp_crop_prices.*')
+            ->selectSub(function ($query) {
+                $query->from('kcp_crop_prices as previous_prices')
+                    ->select('wholesale_price')
+                    ->whereColumn('previous_prices.crop_name', 'kcp_crop_prices.crop_name')
+                    ->whereColumn('previous_prices.region', 'kcp_crop_prices.region')
+                    ->whereColumn('previous_prices.recorded_at', '<', 'kcp_crop_prices.recorded_at')
+                    ->where('previous_prices.price_type', 'wholesale')
+                    ->orderByDesc('previous_prices.recorded_at')
+                    ->limit(1);
+            }, 'previous_wholesale_price')
+            ->where('kcp_crop_prices.price_type', 'wholesale')
+            ->whereNotNull('kcp_crop_prices.wholesale_price')
+            ->where('kcp_crop_prices.wholesale_price', '>', 0);
+        if ($product !== '') {
+            $kcpPriceQuery->where(function ($query) use ($productTerms) {
+                foreach ($productTerms as $term) {
+                    $query->orWhere('crop_name', 'ilike', "%{$term}%");
+                }
+            });
+        }
+        $kcpPrices = $kcpPriceQuery
+            ->orderByDesc('kcp_crop_prices.recorded_at')
+            ->get([
+                'kcp_crop_prices.region',
+                'kcp_crop_prices.crop_name',
+                'kcp_crop_prices.wholesale_price',
+                'kcp_crop_prices.recorded_at',
+                'kcp_crop_prices.weekly_change_percent',
+                'kcp_crop_prices.source_name',
+                'previous_wholesale_price',
+            ])
+            ->map(fn ($row) => [
+                'region' => $row->region,
+                'market' => $row->region,
+                'district' => null,
+                'crop' => $row->crop_name,
+                'price_type' => 'wholesale',
+                'price_per_kg' => (float) $row->wholesale_price,
+                'currency' => 'TZS',
+                'recorded_at' => optional($row->recorded_at)->toDateString(),
+                'previous_price_per_kg' => $row->previous_wholesale_price !== null
+                    ? (float) $row->previous_wholesale_price
+                    : null,
+                'weekly_change_percent' => $row->previous_wholesale_price !== null
+                    && (float) $row->previous_wholesale_price > 0
+                    ? round((((float) $row->wholesale_price - (float) $row->previous_wholesale_price) / (float) $row->previous_wholesale_price) * 100, 2)
+                    : ($row->weekly_change_percent !== null ? (float) $row->weekly_change_percent : null),
+                'source' => $row->source_name,
+                'classification' => 'official_kcp_wholesale_observation',
+            ]);
+        $marketPrices = $prices
+            ->concat($kcpPrices)
+            ->sortByDesc('recorded_at')
+            ->take(40)
+            ->values();
 
         $payload = [
             'question' => $validated['question'],
@@ -1114,22 +1282,13 @@ class CooperativeMarketplaceController extends Controller
                     'available_quantity' => (float) $row->available_quantity,
                     'classification' => 'verified_platform_inventory',
                 ])->all(),
-                'market_prices' => $prices->map(fn ($row) => [
-                    'region' => $row->region,
-                    'market' => $row->market,
-                    'district' => $row->district,
-                    'crop' => $row->crop,
-                    'price_per_kg' => (float) $row->price_per_kg,
-                    'currency' => $row->currency,
-                    'price_date' => optional($row->price_date)->toDateString(),
-                    'source' => $row->source,
-                    'classification' => 'actual_external_market_observation',
-                ])->all(),
+                'market_prices' => $marketPrices->all(),
             ],
         ];
         $prompt = implode("\n", [
             'Jibu kwa Kiswahili fasaha.',
             'Tumia data iliyothibitishwa hapa chini pekee.',
+            'Tumia bei za jumla (wholesale) pekee; zingatia tarehe ya rekodi na mabadiliko ya wiki yaliyohesabiwa kutoka rekodi za nyuma.',
             'Usihesabu fedha, usivumbue bei au usidai muamala umehakikiwa.',
             'Tofautisha wazi: ukweli uliohakikiwa, taarifa ya kihistoria, makadirio, na mapendekezo.',
             'Ikiwa data haitoshi, sema hivyo badala ya kubuni jibu.',

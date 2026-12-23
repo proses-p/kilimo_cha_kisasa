@@ -136,10 +136,10 @@ class CooperativeController extends Controller
                 'description' => $validated['description'] ?? 'Ushirika wa kilimo unaofanya kazi pamoja.',
                 'source' => 'Admin registration',
                 'chairperson_signature_path' => Storage::disk('public')->url($signaturePath),
-                'verification_status' => 'verified',
+                'verification_status' => 'pending_verification',
                 'submitted_by' => $request->user()->id,
-                'verified_by' => $request->user()->id,
-                'verified_at' => now(),
+                'verified_by' => null,
+                'verified_at' => null,
             ]);
 
             $rule = CooperativeRuleVersion::create([
@@ -155,7 +155,7 @@ class CooperativeController extends Controller
                 'name' => $cooperative->name,
                 'rule_version' => $rule->version,
                 'created_by' => 'admin',
-                'initial_status' => 'verified',
+                'initial_status' => 'pending_verification',
             ]);
 
             return $cooperative;
@@ -163,7 +163,7 @@ class CooperativeController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => 'Maombi ya usajili wa ushirika yametumwa kwa ukaguzi.',
+            'message' => 'Ushirika umesajiliwa na unasubiri ukaguzi.',
             'data' => $cooperative->load('currentRule'),
         ], 201);
     }
@@ -228,22 +228,32 @@ class CooperativeController extends Controller
                 ->whereIn('status', ['pending', 'active'])
                 ->first();
 
-            if ($existing) {
+            if ($existing?->status === 'active') {
                 throw ValidationException::withMessages([
-                    'membership' => ['Una ombi au uanachama unaoendelea katika ushirika huu.'],
+                    'membership' => ['Tayari una uanachama hai katika ushirika huu.'],
                 ]);
             }
 
-            $membership = CooperativeMembership::create([
-                'cooperative_id' => $cooperative->id,
-                'user_id' => $request->user()->id,
-                'status' => 'active',
-                'role' => 'member',
-                'requested_at' => now(),
-                'decided_by' => $request->user()->id,
-                'decided_at' => now(),
-                'decision_notes' => 'Uanachama umeanza baada ya kukubali sheria.',
-            ]);
+            if ($existing) {
+                $membership = $existing;
+                $membership->update([
+                    'status' => 'active',
+                    'decided_by' => $request->user()->id,
+                    'decided_at' => now(),
+                    'decision_notes' => 'Uanachama umeanza baada ya kukubali sheria.',
+                ]);
+            } else {
+                $membership = CooperativeMembership::create([
+                    'cooperative_id' => $cooperative->id,
+                    'user_id' => $request->user()->id,
+                    'status' => 'active',
+                    'role' => 'member',
+                    'requested_at' => now(),
+                    'decided_by' => $request->user()->id,
+                    'decided_at' => now(),
+                    'decision_notes' => 'Uanachama umeanza baada ya kukubali sheria.',
+                ]);
+            }
 
             CooperativeRuleAcceptance::create([
                 'membership_id' => $membership->id,
@@ -503,18 +513,28 @@ class CooperativeController extends Controller
 
     public function adminIndex(Request $request)
     {
-        $request->validate([
+        $validated = $request->validate([
             'status' => 'nullable|in:pending_verification,under_review,verified,rejected,suspended',
+            'q' => 'nullable|string|max:120',
+            'region' => 'nullable|string|max:120',
+            'per_page' => 'nullable|integer|min:1|max:100',
         ]);
 
         $query = Cooperative::query()->withCount('memberships');
-        if ($request->filled('status')) {
-            $query->where('verification_status', $request->string('status'));
-        }
+        $query
+            ->when($validated['status'] ?? null, fn ($builder, $status) => $builder->where('verification_status', $status))
+            ->when($validated['region'] ?? null, fn ($builder, $region) => $builder->where('region', 'like', "%{$region}%"))
+            ->when($validated['q'] ?? null, function ($builder, $term) {
+                $builder->where(function ($search) use ($term) {
+                    $search->where('name', 'like', "%{$term}%")
+                        ->orWhere('registration_number', 'like', "%{$term}%")
+                        ->orWhere('district', 'like', "%{$term}%");
+                });
+            });
 
         return response()->json([
             'success' => true,
-            'data' => $query->latest()->paginate(25),
+            'data' => $query->latest()->paginate($validated['per_page'] ?? 25),
         ]);
     }
 

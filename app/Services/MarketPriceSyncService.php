@@ -28,15 +28,16 @@ class MarketPriceSyncService
         }
 
         $now = now()->toIso8601String();
-        $rows = array_map(fn (array $row) => array_merge($row, [
-            'created_at' => $now,
-            'updated_at' => $now,
-        ]), $rows);
-
-        DB::transaction(function () use ($rows): void {
-            DB::table('market_prices')
-                ->where('source', 'regional-baseline-estimate')
-                ->delete();
+        DB::transaction(function () use ($rows, $now): void {
+            foreach ($rows as &$row) {
+                $row['wholesale_price'] = $row['price_per_kg'];
+                $row['recorded_at'] = $row['price_date'];
+                $row['source_name'] = $row['source'];
+                $row['weekly_change_percent'] = null;
+                $row['created_at'] = $now;
+                $row['updated_at'] = $now;
+            }
+            unset($row);
 
             foreach (array_chunk($rows, 500) as $batch) {
                 DB::table('market_prices')->upsert(
@@ -49,9 +50,13 @@ class MarketPriceSyncService
                         'latitude',
                         'longitude',
                         'price_per_kg',
+                        'wholesale_price',
                         'currency',
                         'supply_status',
                         'source',
+                        'recorded_at',
+                        'source_name',
+                        'weekly_change_percent',
                         'updated_at',
                     ]
                 );

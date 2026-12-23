@@ -13,12 +13,14 @@ class AdminMiddleware
     public function handle(Request $request, Closure $next)
     {
         $user = $request->user();
-        $isAdmin = $user && is_string($user->role) && strtolower($user->role) === 'admin';
+        $isAdmin = $user
+            && $user->role === 'admin'
+            && $user->is_active;
 
         if (!$isAdmin) {
             return response()->json([
                 'success' => false,
-                'message' => 'Unauthorized. Admins only.'
+                'message' => 'Huna ruhusa ya kufungua eneo la usimamizi.'
             ], 403);
         }
 
