@@ -55,7 +55,6 @@ return new class extends Migration
 
         Schema::table('forum_posts', function (Blueprint $table) {
             $table->foreignId('community_id')->nullable()->constrained('kijiwe_communities')->nullOnDelete();
-            $table->index(['community_id', 'created_at'], 'forum_posts_community_created_idx');
         });
 
         Schema::table('agronomist_consultations', function (Blueprint $table) {
