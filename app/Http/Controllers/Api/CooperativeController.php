@@ -8,6 +8,7 @@ use App\Models\CooperativeMembership;
 use App\Models\CooperativeOfficial;
 use App\Models\CooperativeRuleAcceptance;
 use App\Models\CooperativeRuleVersion;
+use App\Services\PlatformNotificationService;
 use App\Models\CooperativeVerificationAudit;
 use App\Models\CooperativeVerificationDocument;
 use Illuminate\Http\Request;
@@ -170,11 +171,63 @@ class CooperativeController extends Controller
 
     public function mine(Request $request)
     {
+        $validated = $request->validate([
+            'cooperative_id' => 'nullable|integer',
+        ]);
+
         $memberships = CooperativeMembership::query()
             ->where('user_id', $request->user()->id)
             ->with(['cooperative' => fn ($q) => $q->with('currentRule')])
             ->latest('requested_at')
             ->paginate(25);
+
+        $allCooperatives = Cooperative::query()
+            ->where('verification_status', 'verified')
+            ->with('currentRule')
+            ->orderBy('name')
+            ->get()
+            ->map(fn (Cooperative $cooperative) => [
+                'id' => $cooperative->id,
+                'name' => $cooperative->name,
+                'description' => $cooperative->description,
+                'region' => $cooperative->region,
+                'district' => $cooperative->district,
+                'village' => $cooperative->village,
+                'primary_crops' => $cooperative->primary_crops ?? [],
+                'rules' => $cooperative->currentRule?->rules
+                    ?? $cooperative->proposed_membership_rules,
+                'current_rule' => $cooperative->currentRule,
+                'chairperson_name' => $cooperative->chairperson_name,
+                'chairperson_title' => $cooperative->chairperson_title,
+                'chairperson_signature_path' => $cooperative->chairperson_signature_path,
+                'signature_url' => $cooperative->chairperson_signature_path,
+                'cover_image_path' => $cooperative->cover_image_path,
+                'default_bag_weight_kg' => $cooperative->default_bag_weight_kg,
+                'verification_status' => $cooperative->verification_status,
+            ])
+            ->values();
+
+        $joinedCooperativeIds = CooperativeMembership::query()
+            ->where('user_id', $request->user()->id)
+            ->where('status', 'active')
+            ->whereNull('left_at')
+            ->whereHas('cooperative', fn ($query) => $query->where('verification_status', 'verified'))
+            ->distinct()
+            ->orderBy('cooperative_id')
+            ->pluck('cooperative_id')
+            ->map(fn ($id) => (int) $id)
+            ->values();
+
+        $requestedCooperativeId = isset($validated['cooperative_id'])
+            ? (int) $validated['cooperative_id']
+            : null;
+        if ($requestedCooperativeId !== null && ! $joinedCooperativeIds->contains($requestedCooperativeId)) {
+            abort(403, 'Hujajiunga na ushirika uliochaguliwa.');
+        }
+
+        $activeCooperativeId = $requestedCooperativeId
+            ?? $joinedCooperativeIds->first();
+        $activeCooperative = $allCooperatives->firstWhere('id', $activeCooperativeId);
 
         $submitted = Cooperative::query()
             ->where('submitted_by', $request->user()->id)
@@ -186,12 +239,21 @@ class CooperativeController extends Controller
             'data' => [
                 'memberships' => $memberships,
                 'submitted' => $submitted,
+                'all_cooperatives' => $allCooperatives,
+                'joined_cooperative_ids' => $joinedCooperativeIds,
+                'active_cooperative' => $activeCooperative,
             ],
         ]);
     }
 
     public function requestMembership(Request $request, Cooperative $cooperative)
     {
+        abort_unless(
+            in_array($request->user()->role, ['farmer', 'user'], true),
+            403,
+            'Wakulima pekee wanaweza kujiunga na ushirika.',
+        );
+
         $validated = $request->validate([
             'rule_version_id' => 'required|integer',
         ]);
@@ -270,6 +332,21 @@ class CooperativeController extends Controller
 
             return $membership;
         });
+
+        $memberName = $request->user()->name;
+        PlatformNotificationService::notifyAdmins(
+            'Mwanachama Mpya Amejiunga na Ushirika',
+            "{$memberName} amejiunga na {$cooperative->name}.",
+            'cooperative_member_joined',
+            '/admin/cooperatives',
+        );
+        PlatformNotificationService::notifyCooperativeCollectors(
+            (int) $cooperative->id,
+            'Mwanachama Mpya Amejiunga Kituoni Kwako',
+            "{$memberName} amejiunga na ushirika wa {$cooperative->name}.",
+            'cooperative_member_joined',
+            '/collector',
+        );
 
         return response()->json([
             'success' => true,

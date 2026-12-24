@@ -177,13 +177,7 @@ class AdminControlCenterController extends Controller
     public function assignRole(Request $request, User $user)
     {
         $validated = $request->validate([
-            'role' => ['required', Rule::in(['farmer', 'collector'])],
-            'cooperative_id' => [
-                Rule::requiredIf(fn () => $request->input('role') === 'collector'),
-                'nullable',
-                'integer',
-                'exists:cooperatives,id',
-            ],
+            'role' => ['required', Rule::in(['admin', 'farmer', 'collector'])],
         ]);
 
         abort_if($user->role === 'admin', 403, 'Jukumu la msimamizi haliwezi kubadilishwa hapa.');
@@ -197,14 +191,26 @@ class AdminControlCenterController extends Controller
             }
 
             if ($validated['role'] === 'collector') {
-                $cooperative = Cooperative::query()
-                    ->whereKey($validated['cooperative_id'])
-                    ->where('verification_status', 'verified')
+                $membership = CooperativeMembership::query()
+                    ->where('user_id', $lockedUser->id)
+                    ->whereIn('status', ['pending', 'active'])
+                    ->whereNull('left_at')
+                    ->whereHas('cooperative', fn ($query) => $query->where('verification_status', 'verified'))
+                    ->orderByRaw("CASE WHEN status = 'active' THEN 0 ELSE 1 END")
+                    ->latest('id')
                     ->lockForUpdate()
                     ->first();
-                if (! $cooperative) {
+                $cooperative = $membership
+                    ? Cooperative::query()
+                        ->whereKey($membership->cooperative_id)
+                        ->where('verification_status', 'verified')
+                        ->lockForUpdate()
+                        ->first()
+                    : null;
+
+                if (! $membership || ! $cooperative) {
                     throw ValidationException::withMessages([
-                        'cooperative_id' => ['Chagua ushirika uliothibitishwa.'],
+                        'role' => ['Mtumiaji lazima awe amejiunga na ushirika uliothibitishwa kabla ya kupewa jukumu la mkusanyaji.'],
                     ]);
                 }
 
@@ -215,45 +221,18 @@ class AdminControlCenterController extends Controller
                     ->whereIn('status', ['pending', 'active'])
                     ->update(['role' => 'member', 'updated_at' => now()]);
 
-                $membership = CooperativeMembership::query()
-                    ->where('cooperative_id', $cooperative->id)
-                    ->where('user_id', $lockedUser->id)
-                    ->whereIn('status', ['pending', 'active'])
-                    ->latest('id')
-                    ->lockForUpdate()
-                    ->first();
-
-                if (! $membership) {
-                    $membership = CooperativeMembership::query()
-                        ->where('cooperative_id', $cooperative->id)
-                        ->where('user_id', $lockedUser->id)
-                        ->latest('id')
-                        ->lockForUpdate()
-                        ->first();
-                }
-
-                if ($membership) {
-                    $hasAcceptedRules = $membership->acceptances()->exists();
-                    $membershipStatus = $membership->status === 'active' && $hasAcceptedRules
-                        ? 'active'
-                        : 'pending';
-                    $membership->update([
-                        'status' => $membershipStatus,
-                        'role' => 'collector',
-                        'decided_by' => $membershipStatus === 'active' ? $membership->decided_by : null,
-                        'decided_at' => $membershipStatus === 'active' ? $membership->decided_at : null,
-                        'requested_at' => $membershipStatus === 'active' ? $membership->requested_at : now(),
-                        'left_at' => null,
-                    ]);
-                } else {
-                    CooperativeMembership::create([
-                        'cooperative_id' => $cooperative->id,
-                        'user_id' => $lockedUser->id,
-                        'status' => 'pending',
-                        'role' => 'collector',
-                        'requested_at' => now(),
-                    ]);
-                }
+                $hasAcceptedRules = $membership->acceptances()->exists();
+                $membershipStatus = $membership->status === 'active' && $hasAcceptedRules
+                    ? 'active'
+                    : 'pending';
+                $membership->update([
+                    'status' => $membershipStatus,
+                    'role' => 'collector',
+                    'decided_by' => $membershipStatus === 'active' ? $membership->decided_by : null,
+                    'decided_at' => $membershipStatus === 'active' ? $membership->decided_at : null,
+                    'requested_at' => $membershipStatus === 'active' ? $membership->requested_at : now(),
+                    'left_at' => null,
+                ]);
             } else {
                 CooperativeMembership::query()
                     ->where('user_id', $lockedUser->id)

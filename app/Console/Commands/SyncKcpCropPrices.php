@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\KcpCropPrice;
+use App\Services\PlatformNotificationService;
 use Carbon\Carbon;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
@@ -131,11 +132,23 @@ class SyncKcpCropPrices extends Command
                 $recordedAt,
                 $removedInvalidRows
             ));
+            PlatformNotificationService::notifyAdmins(
+                'Sasisho la Bei Limetekelezwa',
+                "Bei za KCP zimesawazishwa kwa tarehe {$recordedAt}; rekodi ".count($prices).' zimehifadhiwa.',
+                'sync_completed',
+                '/admin/market',
+            );
 
             return self::SUCCESS;
         } catch (Throwable $exception) {
             report($exception);
             $this->error('KCP price sync failed: '.$exception->getMessage());
+            PlatformNotificationService::notifyAdmins(
+                'Sasisho la Bei Limepata Tatizo',
+                'Usasishaji wa bei za KCP umeshindwa. Angalia kumbukumbu za mfumo kwa maelezo.',
+                'sync_failed',
+                '/admin/market',
+            );
 
             return self::FAILURE;
         }

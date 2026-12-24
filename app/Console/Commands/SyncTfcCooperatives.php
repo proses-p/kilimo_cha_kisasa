@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\Cooperative;
+use App\Services\PlatformNotificationService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -100,11 +101,23 @@ class SyncTfcCooperatives extends Command
         } catch (Throwable $exception) {
             report($exception);
             $this->error('Usawazishaji wa TFC umeshindwa: '.$exception->getMessage());
+            PlatformNotificationService::notifyAdmins(
+                'Sasisho la Vyama Limepata Tatizo',
+                'Usawazishaji wa orodha ya TFC umeshindwa. Angalia kumbukumbu za mfumo kwa maelezo.',
+                'sync_failed',
+                '/admin/cooperatives',
+            );
 
             return self::FAILURE;
         }
 
         $this->info("Imekamilika: {$imported} vyama vimesawazishwa kutoka kurasa {$pagesRead}; {$skipped} vimeachwa kwa kutokuwa vya kilimo au kukosa taarifa muhimu.");
+        PlatformNotificationService::notifyAdmins(
+            'Sasisho la Vyama Limetekelezwa',
+            "Usawazishaji wa TFC umekamilika: {$imported} vyama vimesawazishwa kutoka kurasa {$pagesRead}.",
+            'sync_completed',
+            '/admin/cooperatives',
+        );
 
         return self::SUCCESS;
     }

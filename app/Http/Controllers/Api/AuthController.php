@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Services\PlatformNotificationService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 //use Illuminate\Support\Facades\Auth;
@@ -32,6 +33,12 @@ class AuthController extends Controller
             'phone' => $validated['phone'] ?? null,
 
         ]);
+        PlatformNotificationService::notifyAdmins(
+            'Mtumiaji Mpya Amejisajili',
+            $user->name.' amefungua akaunti mpya kwenye jukwaa.',
+            'new_user',
+            '/admin/users',
+        );
 
         // create api token
         $token = $user->createToken('kilimo-cha-kisasa')->plainTextToken;

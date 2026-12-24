@@ -14,6 +14,7 @@ use App\Models\KcpCropPrice;
 use App\Models\MarketplaceTransaction;
 use App\Services\GeminiService;
 use App\Services\CooperativeProfitEngine;
+use App\Services\PlatformNotificationService;
 use App\Models\MarketPrice;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -143,7 +144,6 @@ class CooperativeMarketplaceController extends Controller
             'status' => 'submitted',
             'photo_path' => $photoPath,
         ]);
-
         DB::table('harvest_contribution_audits')->insert([
             'contribution_id' => $contribution->id,
             'actor_id' => $request->user()->id,
@@ -159,6 +159,21 @@ class CooperativeMarketplaceController extends Controller
 
         app(CooperativeProfitEngine::class)->analyze($cooperative, $contribution->product);
         $contribution->refresh();
+        $unitLabel = match ($contribution->unit) {
+            'kg' => 'kg',
+            'tonne' => 'tani',
+            'bag' => 'magunia',
+            'crate' => 'kreti',
+            'piece' => 'vipande',
+            default => $contribution->unit,
+        };
+        PlatformNotificationService::notifyCooperativeCollectors(
+            (int) $cooperative->id,
+            'Mzigo Mpya Unasubiri Uhakiki Ghalani',
+            "{$request->user()->name} amewasilisha ".number_format((float) $contribution->quantity, 2)." {$unitLabel} za {$contribution->product}.",
+            'harvest_submitted',
+            '/collector',
+        );
 
         return response()->json(['success' => true, 'data' => $contribution], 201);
     }
@@ -1008,6 +1023,13 @@ class CooperativeMarketplaceController extends Controller
 
         $analysis = app(CooperativeProfitEngine::class)->analyze($cooperative, $contribution->product);
         $contribution->refresh();
+        PlatformNotificationService::notifyCooperativeCollectors(
+            (int) $cooperative->id,
+            'Mzigo Mpya Unasubiri Uhakiki Ghalani',
+            "{$request->user()->name} ameweka magunia {$validated['bags']} ya {$validated['product']}.",
+            'harvest_submitted',
+            '/collector',
+        );
 
         $ledger = HarvestContribution::query()
             ->where('cooperative_id', $cooperative->id)

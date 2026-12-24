@@ -8,6 +8,7 @@ use App\Models\Cooperative;
 use App\Models\CooperativeMembership;
 use App\Models\HarvestContribution;
 use App\Services\CollectorInventoryService;
+use App\Services\PlatformNotificationService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
@@ -173,6 +174,14 @@ class CollectorWorkspaceController extends Controller
             return $locked->fresh(['farmer:id,name']);
         });
 
+        PlatformNotificationService::notifyUser(
+            (int) $updated->farmer_id,
+            'Mzigo Wako Umehakikiwa Ghalani',
+            "Uzito wa {$updated->product} umethibitishwa kuwa ".number_format((float) $updated->verified_weight_kg, 2).' kg katika '.$cooperative->name.'.',
+            'harvest_verified',
+            '/dashboard/soko-ushirika?cooperative_id='.$cooperative->id,
+        );
+
         return response()->json([
             'success' => true,
             'message' => 'Mizigo imehakikiwa na uzito umehifadhiwa.',
@@ -257,6 +266,15 @@ class CollectorWorkspaceController extends Controller
 
         app(\App\Services\CooperativeProfitEngine::class)->analyze($cooperative, $contribution->product);
         $contribution->refresh()->load('farmer:id,name');
+        if ((int) $contribution->farmer_id !== (int) $request->user()->id) {
+            PlatformNotificationService::notifyUser(
+                (int) $contribution->farmer_id,
+                'Mzigo Wako Umehakikiwa Ghalani',
+                "Mizani ya kituo imethibitisha magunia {$contribution->quantity} ya {$contribution->product} kwa uzito wa ".number_format((float) $contribution->verified_weight_kg, 2).' kg.',
+                'harvest_verified',
+                '/dashboard/soko-ushirika?cooperative_id='.$cooperative->id,
+            );
+        }
 
         return response()->json([
             'success' => true,
@@ -388,6 +406,27 @@ class CollectorWorkspaceController extends Controller
 
             return $batch->loadCount('contributions');
         });
+
+        PlatformNotificationService::notifyAdmins(
+            'Hesabu ya Mauzo Imefungwa Kituoni',
+            "Mkusanyaji amefunga hesabu ya {$batch->crop_type} ya {$cooperative->name} kwa TSh ".number_format((float) $batch->net_profit_total, 2).'.',
+            'settlement_published',
+            '/admin/dashboard',
+        );
+        HarvestContribution::query()
+            ->where('collection_batch_id', $batch->id)
+            ->get(['farmer_id', 'actual_net_profit'])
+            ->groupBy('farmer_id')
+            ->each(function ($contributions, $farmerId) use ($batch, $cooperative): void {
+                $farmerProfit = (float) $contributions->sum('actual_net_profit');
+                PlatformNotificationService::notifyUser(
+                    (int) $farmerId,
+                    'Faida Kamili Imethibitishwa — Angalia Malipo Yako',
+                    "Mauzo ya {$batch->crop_type} yamefungwa katika {$batch->destination_market}. Faida yako iliyothibitishwa ni TSh ".number_format($farmerProfit, 2)."; tarehe ya malipo ni {$batch->payout_date}.",
+                    'settlement_published',
+                    '/dashboard/soko-ushirika?cooperative_id='.$cooperative->id,
+                );
+            });
 
         return response()->json([
             'success' => true,

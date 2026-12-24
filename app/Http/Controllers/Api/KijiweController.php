@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Services\PlatformNotificationService;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -252,6 +253,21 @@ class KijiweController extends Controller
 
             return DB::table('forum_replies')->where('id', $replyId)->first();
         });
+
+        if ((int) $post->user_id !== (int) $user->id) {
+            $isExpertResponse = $author['verified'];
+            PlatformNotificationService::notifyUser(
+                (int) $post->user_id,
+                $isExpertResponse
+                    ? 'Bwana Shamba Amejibu Swali Lako'
+                    : 'Maoni Mapya Kwenye Mjadala Wako',
+                $isExpertResponse
+                    ? "{$user->name} amejibu mjadala wako: {$post->title}."
+                    : "{$user->name} ameandika maoni mapya kwenye mjadala wako: {$post->title}.",
+                $isExpertResponse ? 'expert_response' : 'kijiwe_reply',
+                '/kijiwe?post='.$postId,
+            );
+        }
 
         return response()->json(['data' => $reply], 201);
     }
